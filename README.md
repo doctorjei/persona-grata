@@ -22,13 +22,14 @@ Keyless agents do not need a password manager.
 
 ## Run
 
-`persona-grata` and `pg` are the same command. With no arguments, they list registered agents.
-Creation is explicit and produces one agent, not every pairing of a persona and its harnesses:
+`persona-grata` and `pg` are the same command. With no arguments, they show the command overview;
+`pg agents` lists registered agents. Creation is explicit and produces one agent, not every pairing
+of a persona and its harnesses:
 
 ```bash
-pg --setup                   # Configure a manager before creating a keyed agent
-pg --create kimi claude --name scout
-pg --create ollama codex --name local_code --no-token
+pg setup                     # Configure a manager before creating a keyed agent
+pg create kimi+claude --name scout
+pg create ollama+codex --name local_code --no-token
 ```
 
 After setup, open a new shell or source your shell's startup file, then run the chosen name:
@@ -37,7 +38,7 @@ After setup, open a new shell or source your shell's startup file, then run the 
 scout [arguments]
 ```
 
-Use `pg --setup` to configure the store's default password manager. An agent document can select a
+Use `pg setup` to configure the store's default password manager. An agent document can select a
 different backend. Credential verification is optional; for keyed agents, `--verify` requests a live
 check that may incur provider charges. Setup does not prove that a server or harness accepts the
 generated configuration.
@@ -62,6 +63,7 @@ dialect or that every pairing has been tested against a live harness.
 | Endpoint for Service | Persona |
 |----------------------|---------|
 | api.moonshot.ai:443 | kimi |
+| api.deepseek.com:443 | deepseek |
 | localhost:13305 | lemonade |
 | localhost:9931 | llamacpp |
 | localhost:1234 | lmstudio |
@@ -91,18 +93,19 @@ words are valid storage names, but PG refuses to install shell functions for the
 ### Lifecycle
 
 ```bash
-pg                         # List registered agents
-pg scout                   # Show its stored agent document (read-only)
-pg --update scout          # Regenerate an existing agent's configuration
-pg --update scout --name explorer
-pg --export explorer.cfg explorer
-pg --remove explorer
+pg agents                          # List registered agents
+pg getconfig scout                 # Show its stored agent document (read-only)
+pg update scout                    # Regenerate an existing agent's configuration
+pg update scout --name explorer
+pg getconfig explorer --write explorer.cfg
+pg rm explorer
 ```
 
-`--create`, `--update`, `--remove`, `--export FILE`, `--setup`, and `--get-secret NAME` are separate modes.
-Creation accepts a persona and harness, or an agent document; existing-agent operations select one
-registered name. Export writes a reusable, unfinished agent document, not a token or a resolved
-harness settings file. `--get-secret NAME` prints only the fetched credential and a newline; failures,
+`create`, `update`, `rm`/`remove`, `getconfig`, `getsecret`, `agents`, `backends`, `personas`,
+`harnesses`, and `setup` are separate commands. Creation accepts `PERSONA+HARNESS` or an agent
+document; existing-agent operations select one registered name. `getconfig --write FILE` writes a
+reusable, unfinished agent document, not a token or a resolved
+harness settings file. `pg getsecret NAME` prints only the fetched credential and a newline; failures,
 including keyless agents, use stderr and a nonzero exit status. Its stdout is intentionally sensitive.
 
 For custom endpoints or models, write an agent document rather than defining a variant with
@@ -125,7 +128,7 @@ agent<agent._DEFAULT_>:
 ```
 
 ```bash
-pg --create orion.cfg
+pg create orion.cfg
 ```
 
 `secret: None` explicitly makes this example keyless. Remove that setting to inherit the store's
@@ -138,30 +141,29 @@ copy it to a `.cfg` or `.tmpl` file before using it with the CLI.
 
 | Parameter | Purpose |
 |-----------|---------|
-| `--create` | Create one agent from a persona/harness pair or agent document |
-| `--update` | Update an existing registered agent |
-| `--remove`, `-r` | Remove an agent's registration, wrapper, and generated files |
-| `--export FILE` | Export an agent document without installing it |
-| `--setup` | Configure the store's default secret backend |
-| `--get-secret NAME` | Print NAME's credential to stdout (sensitive; read-only) |
-| `--backend NAME` | Select `pass`, `gopass`, or `prs` during setup |
-| `--secret-root ROOT` | Set the manager-entry prefix during setup |
+| `--yes`, `-y` | Confirm without prompting |
+| `--no-tty`, `-n` | Non-interactive session; never prompt |
+| `--force`, `-f` | Override dangerous or unpredictable refusals, such as replacing a `--write` file |
+| `--debug[=LVL]`, `-d` | Debug level: `1`/`debug` (default), `2`/`info`, `3`/`warning`, `4`/`error` |
+| `--write FILE`, `-w` | Write regular output to FILE instead of stdout |
+| `--store DIR`, `-s` | Select the agent-store root |
 | `--name NAME` | Choose a creation name or rename an existing agent |
-| `--path DIR` | Select the agent directory |
-| `--store DIR` | Select the agent-store root |
-| `--no-token` | Make the agent explicitly keyless |
-| `--token FILE` | Read a token from a supplied file and store it through the manager |
-| `--verify` | Request live credential verification for keyed agents; off by default |
-| `--yes` | Confirm removal without prompting |
 | `--no-wrapper` | Skip shell-wrapper installation |
-| `--force` | Allow export to replace an existing output file |
+| `--token FILE` | Read a token from a supplied file and store it through the manager |
+| `--no-token` | Make the agent explicitly keyless |
+| `--verify` | Request live credential verification for keyed agents; off by default |
+| `--path DIR` | Select the agent directory (create only) |
+| `--purge` | With `rm`/`remove`, delete the stored credential as well |
+| `--resolve` | With `getconfig`, output the fully resolved configuration |
+| `--credroot ROOT` | Credential entry prefix during setup (default: `agents`) |
+| `--backend NAME` | Select `pass`, `gopass`, `prs`, or `text` during setup |
 
-`--path` is creation-only. Credential-import, verification, and wrapper flags apply to creation/update;
-`--token` and `--no-token` are mutually exclusive. Export selects an existing agent only, and cannot
-overwrite its installed `<agent-directory>/agent.cfg`. See `pg --help` for mode-specific restrictions.
+`--path` is creation-only. `--token` and `--no-token` are mutually exclusive. `--write` refuses to
+replace an existing file unless `--force` is given; `getsecret` output is written with mode 0600.
+See `pg COMMAND help` for command-specific options and arguments.
 Removal deletes the registered agent directory, including files you added, and its wrapper. If the
 directory is a symlink, only the link is removed, not its target. Shared components and password-manager
-entries are retained.
+entries are retained unless `rm --purge` is used.
 
 ## Agent Store & Configuration
 

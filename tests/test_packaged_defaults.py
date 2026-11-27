@@ -28,7 +28,7 @@ def test_packaged_defaults_are_the_current_literal_schema():
         "agents": {},
         "defaults": {"persona": {}, "harness": {}, "dialect": {},
                      "secret": {"backend": None, "root": "agents"}},
-        "paths": {"shared": "shared", "entries": "entries"},
+        "paths": {"shared": "shared", "entries": "entries", "secret_store": ".secretstore"},
         "env_vars": {"additions": [], "from_host": expected_env},
     }
 

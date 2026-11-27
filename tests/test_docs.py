@@ -11,7 +11,7 @@ import pytest
 import yapyon
 
 import persona_grata as pg
-from persona_grata.cli import _parser, _validate_options
+from persona_grata.cli import _MAIN_HELP, _command_help, _parser
 from persona_grata.composition import KIND_DIRS, compose
 from persona_grata.store import AgentStore
 from persona_grata.schema import DEFAULT_FIELDS
@@ -315,8 +315,8 @@ def test_store_table_matches_current_registry_settings(tmp_path):
 
 
 def test_readme_parameter_table_matches_cli_help():
-    parser = _parser()
-    help_text = parser.format_help()
+    commands = ("create", "update", "rm", "remove", "getconfig", "getsecret", "setup")
+    help_text = _MAIN_HELP + "".join(_command_help(command) for command in commands)
     options = set(re.findall(r"--[a-z][a-z-]*", help_text)) - {"--help", "--version"}
     documented = set().union(*(set(re.findall(r"--[a-z][a-z-]*", cell))
                                for cell in table_column("README.md", "Parameter")))
@@ -337,7 +337,7 @@ def cli_examples():
 def test_documented_cli_examples_have_current_valid_mode_options(name, args):
     parser = _parser()
     try:
-        _validate_options(parser, parser.parse_args(args))
+        parser.parse_args(args)
     except SystemExit as error:
         pytest.fail(f"{name}: {' '.join(args)} rejected by CLI parser: {error}")
 

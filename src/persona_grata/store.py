@@ -88,11 +88,16 @@ class AgentStore:
             raise ValueError(f"unsupported agent store format: {data['format']!r}")
         validate_defaults(data["defaults"])
         paths_config = data["paths"]
-        if not isinstance(paths_config, dict) or set(paths_config) != {"shared", "entries"}:
-            raise ValueError("paths must contain only shared and entries")
+        if (not isinstance(paths_config, dict)
+                or set(paths_config) != {"shared", "entries", "secret_store"}):
+            raise ValueError("paths must contain only shared, entries and secret_store")
         for value in paths_config.values():
             if not isinstance(value, str) or not value or "\x00" in value:
                 raise ValueError("paths settings must be nonempty path strings without NUL")
+        secret_store = paths_config["secret_store"]
+        if secret_store.startswith("/") or any(
+                part in ("", ".", "..") for part in secret_store.split("/")):
+            raise ValueError("paths.secret_store must be a relative store path without traversal")
         environment = data["env_vars"]
         if not isinstance(environment, dict) or set(environment) != {"from_host", "additions"}:
             raise ValueError("env_vars must contain only from_host and additions")
@@ -335,7 +340,9 @@ class AgentStore:
             secret.fill(manager if backend is not None else yio.value_tree(None))
         assembled = bind_defaults(assembled, data["defaults"])
         tree = yio.value_tree({"runtime": {
-            "agent_path": str(path), "defaults": {}, "secret_backend": {},
+            "agent_path": str(path), "store_root": str(self.root),
+            "secret_store": data["paths"]["secret_store"],
+            "defaults": {}, "secret_backend": {},
         }})
         tree["runtime"]["defaults"].replace(defaults_source(data["defaults"]))
         tree["runtime"]["secret_backend"].replace(manager)

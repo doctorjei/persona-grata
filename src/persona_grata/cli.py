@@ -8,83 +8,196 @@ import sys
 
 
 _TOKEN_LIMIT = 65536
+PROG = "pg"
+
+_PUBLISHED_BACKENDS = ("pass", "gopass", "prs", "text")
+# "keyless" is an unwritten explicit opt-out; never advertised or listed.
+_BACKEND_VALUES = _PUBLISHED_BACKENDS + ("keyless",)
+
+_COMMANDS = {"create", "update", "rm", "remove", "getconfig", "getsecret",
+             "agents", "backends", "personas", "harnesses", "setup", "help", "version"}
+
+_UNIVERSAL = """  -y, --yes         ✅ confirm without prompting
+  -n, --no-tty      ⚙️ non-interactive session (no prompts)
+  -f, --force       ⚠️ force command (ignore errors)
+  -d, --debug[=LVL] ❓ debug level {1|debug (def), 2|info, 3|warning, 4|error}
+  -w, --write FILE  💾 write regular output to file (vs stdout)
+  -s, --store DIR   💾 agent store root (default: $AGENT_STORE_DIR, $XDG_CONFIG_HOME/agents, $HOME/.config/agents)"""
+
+_MAIN_HELP = f"""Manage configured agents and retrieve their credentials.
+Usage: '{PROG} <COMMAND> [ARGS]'
+
+COMMANDS
+  create        🛠️ create & install agent
+  update        🛠️ update & reinstall agent
+  rm, remove    🗑️ remove agent
+
+  getconfig     ⚙️ output agent config (stream)
+  getsecret     ⚠️ output agent credential (stream)
+
+  agents        🤖 list installed agents
+  backends      ⚙️ list credential backends on system
+  personas      🤖 list builtin/installed personas
+  harnesses     🤖 list builtin/installed harnesses
+
+  setup         ⚙️ initialize agent store
+  help, -h      ❓ show this message & exit
+  version, -v   #️⃣ show version number & exit
+
+SWITCHES & OPTIONS
+{_UNIVERSAL}
+
+Run 'setup' on first run, and '{PROG} COMMAND help' for command-specific options / arguments.
+"""
+
+
+def _command_help(command):
+    if command in ("create", "update"):
+        action = "Create & install" if command == "create" else "Update & reinstall"
+        return f"""🛠️ {action} agent config & credentials.
+Usage: '{PROG} {command} {{NAME|PERSONA+HARNESS|CFGFILE}} [ARGS]'
+
+SWITCHES & OPTIONS
+  --name            🆔 name/rename an agent
+  --no-wrapper      ⛔ do not install/update shell wrapper
+  --token FILE      ⚠️ read a token from FILE
+  --no-token        ⛔ set agent.secret to <None>
+  --verify          🔒 verify credentials (connection test)
+  --path DIR        💾 use non-standard agent directory
+{_UNIVERSAL}
+"""
+    if command in ("rm", "remove"):
+        return f"""🗑️ Remove agent configuration from store.
+Usage: '{PROG} {command} {{NAME}} [ARGS]'
+
+SWITCHES & OPTIONS
+  --purge           ⚠️ remove all traces & credentials
+{_UNIVERSAL}
+"""
+    if command == "getconfig":
+        return f"""⚙️ Print/send agent config to outstream (def: stdout).
+Usage: '{PROG} getconfig {{NAME}} [ARGS]'
+
+SWITCHES & OPTIONS
+  --resolve         📑 Output fully resolved configuration
+{_UNIVERSAL}
+"""
+    if command == "getsecret":
+        return f"""⚠️ Print/send agent credential to outstream (def: stdout).
+Usage: '{PROG} getsecret {{NAME}} [ARGS]'
+
+SWITCHES & OPTIONS
+{_UNIVERSAL}
+"""
+    if command == "setup":
+        return f"""⚙️ Initialize agent store & set up backend (if applicable).
+Usage: '{PROG} setup [ARGS]'
+
+SWITCHES & OPTIONS
+  --credroot ROOT   🔒 credential entry prefix (default: 'agents')
+  --backend PROG    🔒 set credential backend {{pass,gopass,prs,text}}
+{_UNIVERSAL}
+"""
+    return _MAIN_HELP
+
+
+def _help_target(argv):
+    """The command whose help was requested, '' for the main page, or None."""
+    if not argv:
+        return ""
+    first = argv[0]
+    if first in ("-h", "--help", "help"):
+        if len(argv) > 1 and argv[1] in _COMMANDS:
+            return argv[1]
+        return ""
+    for index, token in enumerate(argv):
+        if token in ("-h", "--help"):
+            for candidate in argv[:index]:
+                if candidate in _COMMANDS:
+                    return candidate
+            return ""
+    command = _canonical(first) if first in _COMMANDS else None
+    if command is not None and argv[1:] == ["help"]:
+        return command
+    return None
+
+
+def _canonical(command):
+    return {"remove": "rm"}.get(command, command)
+
+
+def _debug_level(value):
+    levels = {"1": "debug", "2": "info", "3": "warning", "4": "error",
+              "debug": "debug", "info": "info", "warning": "warning", "error": "error"}
+    try:
+        return levels[value.lower()]
+    except KeyError:
+        raise argparse.ArgumentTypeError("choose 1|debug, 2|info, 3|warning or 4|error") from None
+
+
+def _normalize_debug(argv):
+    # `-d`/`--debug` must not consume the following token as its level.
+    return ["--debug=debug" if token in ("-d", "--debug") else token for token in argv]
+
+
+def _backend_value(value):
+    if value not in _BACKEND_VALUES:
+        raise argparse.ArgumentTypeError("choose pass, gopass, prs or text")
+    return value
+
+
+def _add_universal(parser, *, suppressed):
+    hide = argparse.SUPPRESS if suppressed else None
+    parser.add_argument("-y", "--yes", action="store_true",
+                        default=argparse.SUPPRESS if suppressed else False)
+    parser.add_argument("-n", "--no-tty", action="store_true",
+                        default=argparse.SUPPRESS if suppressed else False)
+    parser.add_argument("-f", "--force", action="store_true",
+                        default=argparse.SUPPRESS if suppressed else False)
+    parser.add_argument("-d", "--debug", metavar="LVL", type=_debug_level, default=hide)
+    parser.add_argument("-w", "--write", metavar="FILE", default=hide)
+    parser.add_argument("-s", "--store", metavar="DIR", default=hide)
 
 
 def _parser():
-    from . import __version__
-
-    parser = argparse.ArgumentParser(
-        prog="persona-grata",
-        description="Manage named agents and retrieve their credentials.",
-        epilog=("No arguments lists registered agents. A name alone shows its saved "
-                "configuration without resolving it. Custom variants are .cfg/.tmpl "
-                "documents, not command-line definitions."),
-        usage="%(prog)s [options] [NAME | PERSONA HARNESS | SOURCE.cfg]",
-    )
-    parser.add_argument("selection", nargs="*", metavar="SELECTION")
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--create", action="store_true", help="create and install PERSONA HARNESS or SOURCE.cfg/.tmpl")
-    modes.add_argument("--update", action="store_true", help="update and reinstall NAME [SOURCE.cfg/.tmpl]")
-    modes.add_argument("-r", "--remove", action="store_true", help="remove NAME after confirmation; keep manager credentials")
-    modes.add_argument("--export", metavar="FILE", help="export NAME's saved partial configuration only")
-    modes.add_argument("--setup", action="store_true", help="configure the agent store and password manager")
-    modes.add_argument("--get-secret", metavar="NAME", help="print NAME's credential to stdout (sensitive; read-only)")
-    parser.add_argument("--name", metavar="NAME", help="elect a create name, or rename an agent with --update")
-    parser.add_argument("--path", metavar="DIR", help="explicit agent directory on --create only")
-    parser.add_argument("--store", metavar="DIR", help="store root (otherwise AGENT_STORE_DIR or XDG config agents)")
-    token = parser.add_mutually_exclusive_group()
-    token.add_argument("--token", metavar="FILE", help="read a token from FILE for create/update; never print it")
-    token.add_argument("--no-token", action="store_true", help="set agent.secret to None on create/update")
-    parser.add_argument("--verify", action="store_true", help="verify credentials during create/update (may contact the endpoint)")
-    parser.add_argument("--no-wrapper", action="store_true", help="create/update without installing a shell wrapper")
-    parser.add_argument("--yes", action="store_true", help="confirm --remove without prompting")
-    parser.add_argument("--force", action="store_true", help="allow --export to replace an existing destination")
-    parser.add_argument("--backend", choices=("pass", "gopass", "prs"), help="password manager for --setup")
-    parser.add_argument("--secret-root", metavar="ROOT", help="manager entry prefix for --setup")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser = argparse.ArgumentParser(prog=PROG, add_help=False,
+                                     usage=f"{PROG} <COMMAND> [ARGS]")
+    _add_universal(parser, suppressed=False)
+    subs = parser.add_subparsers(dest="command", metavar="COMMAND")
+    for name in ("create", "update"):
+        sub = subs.add_parser(name, add_help=False)
+        _add_universal(sub, suppressed=True)
+        sub.add_argument("target", metavar="TARGET")
+        sub.add_argument("--name", metavar="NAME")
+        sub.add_argument("--no-wrapper", action="store_true")
+        token = sub.add_mutually_exclusive_group()
+        token.add_argument("--token", metavar="FILE")
+        token.add_argument("--no-token", action="store_true")
+        sub.add_argument("--verify", action="store_true")
+        sub.add_argument("--path", metavar="DIR")
+    remove = subs.add_parser("rm", aliases=["remove"], add_help=False)
+    _add_universal(remove, suppressed=True)
+    remove.add_argument("name", metavar="NAME")
+    remove.add_argument("--purge", action="store_true")
+    config = subs.add_parser("getconfig", add_help=False)
+    _add_universal(config, suppressed=True)
+    config.add_argument("name", metavar="NAME")
+    config.add_argument("--resolve", action="store_true")
+    secret = subs.add_parser("getsecret", add_help=False)
+    _add_universal(secret, suppressed=True)
+    secret.add_argument("name", metavar="NAME")
+    for name in ("agents", "backends", "personas", "harnesses"):
+        sub = subs.add_parser(name, add_help=False)
+        _add_universal(sub, suppressed=True)
+    setup = subs.add_parser("setup", add_help=False)
+    _add_universal(setup, suppressed=True)
+    setup.add_argument("--credroot", metavar="ROOT")
+    setup.add_argument("--backend", metavar="PROG", type=_backend_value)
     return parser
 
 
 def _is_source(value):
     return Path(value).suffix.lower() in {".cfg", ".tmpl"}
-
-
-def _validate_options(parser, args):
-    editing = args.create or args.update
-    for flag, used, allowed in (
-        ("--name", args.name is not None, editing),
-        ("--path", args.path is not None, args.create),
-        ("--token", args.token is not None, editing),
-        ("--no-token", args.no_token, editing),
-        ("--verify", args.verify, editing),
-        ("--no-wrapper", args.no_wrapper, editing),
-        ("--yes", args.yes, args.remove),
-        ("--force", args.force, args.export is not None),
-        ("--backend", args.backend is not None, args.setup),
-        ("--secret-root", args.secret_root is not None, args.setup),
-    ):
-        if used and not allowed:
-            parser.error(f"{flag} does not apply to this mode")
-
-    chosen = args.selection
-    if args.get_secret is not None:
-        if chosen:
-            parser.error("--get-secret takes NAME as its option argument; no positional selection")
-    elif args.setup:
-        if chosen:
-            parser.error("--setup takes no positional selection")
-    elif args.create:
-        if not (len(chosen) == 2 and not any(map(_is_source, chosen))
-                or len(chosen) == 1 and _is_source(chosen[0])):
-            parser.error("--create requires PERSONA HARNESS or one SOURCE.cfg/.tmpl")
-    elif args.update:
-        if not (len(chosen) == 1 or len(chosen) == 2 and _is_source(chosen[1])):
-            parser.error("--update requires NAME [SOURCE.cfg/.tmpl]")
-    elif args.remove or args.export is not None:
-        if len(chosen) != 1:
-            parser.error("--remove and --export require exactly one installed agent NAME")
-    elif len(chosen) > 1:
-        parser.error("select an explicit --create or --update mode to install an agent")
 
 
 def _read_token(filename):
@@ -108,9 +221,18 @@ def _read_token(filename):
     return token
 
 
-def _confirm(name):
+def _confirm(name, *, purge=False):
+    from .installation import _is_interactive
+
+    if not _is_interactive():
+        return False
+    if purge:
+        question = (f"Remove agent {name!r}, its configuration, wrapper, "
+                    "and stored credential?")
+    else:
+        question = f"Remove agent {name!r}, its configuration and wrapper?"
     try:
-        answer = input(f"Remove agent {name!r}, its configuration and wrapper? [y/N]: ")
+        answer = input(question + " [y/N]: ")
     except EOFError:
         return False
     return answer.strip().lower() in {"y", "yes"}
@@ -143,6 +265,70 @@ def _source_name(tree):
     return branch["name"].value
 
 
+def _agent_for_pair(store, target):
+    from .identifiers import validate_id
+
+    persona, harness = target.split("+", 1)
+    validate_id(persona, kind="persona")
+    validate_id(harness, kind="harness")
+    matches = []
+    for name in sorted(store.agents()):
+        resolved = store.load(name)["agent"]
+        if (resolved["persona"].get("name") == persona
+                and resolved["harness"].get("name") == harness):
+            matches.append(name)
+    if not matches:
+        raise ValueError(f"no registered agent matches {persona}+{harness}")
+    if len(matches) > 1:
+        raise ValueError(f"{persona}+{harness} matches several agents "
+                         f"({', '.join(matches)}); use a name")
+    return matches[0]
+
+
+def _component_listing(store, kind):
+    from .composition import DATA_DIR, KIND_DIRS
+
+    directory = DATA_DIR / KIND_DIRS[kind]
+    builtin = sorted(path.stem for path in directory.glob("*.tmpl")
+                     if path.stem not in {"_BUILTIN_", "_DEFAULT_"})
+    shared = store.settings["paths"]["shared"]
+    shared = Path(shared) if os.path.isabs(shared) else store.root / shared
+    installed_dir = shared / KIND_DIRS[kind]
+    installed = sorted(installed_dir.glob("*.tmpl")) if installed_dir.is_dir() else []
+    installed_names = {path.stem for path in installed}
+    lines = [f"{kind}s:"]
+    for name in builtin:
+        marker = "builtin (overridden)" if name in installed_names else "builtin"
+        lines.append(f"  {name:<16} {marker}")
+    for path in installed:
+        if path.stem not in builtin:
+            lines.append(f"  {path.stem:<16} {path}")
+    if not builtin and not installed:
+        lines.append("  (none)")
+    return "\n".join(lines)
+
+
+def _emit(args, text, *, sensitive=False):
+    if not text.endswith("\n"):
+        text += "\n"
+    if args.write is None:
+        sys.stdout.write(text)
+        return
+    path = Path(args.write).expanduser()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
+    flags |= os.O_TRUNC if args.force else os.O_EXCL
+    try:
+        descriptor = os.open(path, flags, 0o600 if sensitive else 0o666)
+    except FileExistsError:
+        raise ValueError(f"output file already exists: {path}; use --force to replace it") from None
+    except OSError as error:
+        raise ValueError(f"cannot write output file: {error.strerror or error}") from None
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        if sensitive:
+            os.fchmod(stream.fileno(), 0o600)
+        stream.write(text)
+
+
 def _error_text(error, token=None):
     # UnicodeError can quote raw input; OS failures need only their reason/path.
     if isinstance(error, OSError):
@@ -156,105 +342,146 @@ def _error_text(error, token=None):
     return message.replace(token, "[redacted]") if token else message
 
 
-def _run(args, parser, token):
+def _run(args, token):
     import yapyon
     from .composition import read_document, read_text
     from .identifiers import validate_id
     from .store import AgentStore, make_agent
 
-    # Validate every identifier before constructing a store or touching its registry.
-    if args.name is not None:
+    command = _canonical(args.command) if args.command is not None else None
+    if command is None:
+        sys.stdout.write(_MAIN_HELP)
+        return 0
+    if command in ("rm", "getconfig", "getsecret"):
         validate_id(args.name)
-    if args.get_secret is not None:
-        validate_id(args.get_secret)
-    if args.create and len(args.selection) == 2:
-        validate_id(args.selection[0], kind="persona")
-        validate_id(args.selection[1], kind="harness")
-    elif args.selection and not args.create:
-        validate_id(args.selection[0])
-
+    elif command in ("create", "update"):
+        if args.name is not None:
+            validate_id(args.name)
+        target = args.target
+        if _is_source(target):
+            pass
+        elif "+" in target:
+            persona, harness = target.split("+", 1)
+            validate_id(persona, kind="persona")
+            validate_id(harness, kind="harness")
+        elif command == "create":
+            raise ValueError("create needs PERSONA+HARNESS or a source .cfg/.tmpl file")
+        else:
+            validate_id(target)
     store = AgentStore(root=args.store)
-    if args.setup:
+
+    if command == "setup":
         from .installation import setup_store
 
-        setup_store(store, backend=args.backend, secret_root=args.secret_root)
+        setup_store(store, backend=args.backend, secret_root=args.credroot)
         print(f"Configured agent store {store.root}.")
         return 0
 
-    if args.get_secret is not None:
-        from .installation import fetch_secret
-
-        manager = store.load(args.get_secret)["agent"]["secret"]
-        if not manager:
-            raise ValueError(f"Agent {args.get_secret!r} is keyless; no credential is configured.")
-        print(fetch_secret(manager))
-        return 0
-
-    if not args.selection:
+    if command == "agents":
         agents = store.agents()
         if agents:
-            print("Registered agents:")
-            for name, path in sorted(agents.items()):
-                print(f"  {name}\t{path}")
+            lines = ["Registered agents:"]
+            lines.extend(f"  {name}\t{path}" for name, path in sorted(agents.items()))
         else:
-            print("No registered agents.")
-        print()
-        parser.print_help()
+            lines = ["No registered agents."]
+        _emit(args, "\n".join(lines))
         return 0
 
-    if args.remove:
-        from .installation import remove_agent
+    if command == "backends":
+        from .installation import backend_status
 
-        name = args.selection[0]
+        configured = store.settings["defaults"]["secret"]["backend"]
+        lines = [f"Configured secret backend: {configured if configured is not None else 'none'}",
+                 "Bundled secret backends (preference order):"]
+        for name, path in backend_status():
+            lines.append(f"  {name:<7} {path if path is not None else 'not installed'}")
+        _emit(args, "\n".join(lines))
+        return 0
+
+    if command in ("personas", "harnesses"):
+        kind = "persona" if command == "personas" else "harness"
+        _emit(args, _component_listing(store, kind))
+        return 0
+
+    if command == "getconfig":
+        source = _stored_config(store, args.name)
+        if args.resolve:
+            _emit(args, yapyon.dumps(store.load(args.name)))
+        else:
+            _emit(args, read_text(source))
+        return 0
+
+    if command == "getsecret":
+        from .installation import fetch_secret
+
+        manager = store.load(args.name)["agent"]["secret"]
+        if not manager:
+            raise ValueError(f"Agent {args.name!r} has no credential configured.")
+        _emit(args, fetch_secret(manager), sensitive=True)
+        return 0
+
+    if command == "rm":
+        from .installation import purge_secret, remove_agent
+
+        name = args.name
         store.locate(name)
-        if not args.yes and not _confirm(name):
+        resolved = store.load(name)["agent"]
+        if not args.yes and not _confirm(name, purge=args.purge):
             print("Cancelled; nothing removed.")
             return 0
         remove_agent(store, name, confirm=True)
+        if args.purge:
+            manager = resolved.get("secret")
+            if manager:
+                purge_secret(manager)
+            else:
+                print(f"Agent {name!r} has no configured credential; nothing to purge.")
         return 0
 
-    if args.export is not None:
-        from .composition import write_document
-
-        source = _stored_config(store, args.selection[0])
-        destination = Path(args.export).expanduser()
-        if source.resolve() == destination.resolve():
-            raise ValueError("export destination is the installed agent.cfg; choose another file")
-        write_document(read_document(source), destination, overwrite=args.force)
-        print(f"Exported agent {args.selection[0]!r} to {destination}.")
-        return 0
-
-    if not (args.create or args.update):
-        source = _stored_config(store, args.selection[0])
-        print(read_text(source), end="")
-        return 0
-
-    if args.create:
-        if len(args.selection) == 2:
-            persona, harness = args.selection
+    if args.name is not None:
+        validate_id(args.name)
+    if args.path is not None and command == "update":
+        raise ValueError("--path applies to create only")
+    creating = command == "create"
+    target = args.target
+    if creating:
+        if _is_source(target):
+            definition = _definition(target)
+            name = args.name if args.name is not None else _source_name(definition)
+        elif "+" in target:
+            persona, harness = target.split("+", 1)
+            validate_id(persona, kind="persona")
+            validate_id(harness, kind="harness")
             name = args.name if args.name is not None else f"{persona}_{harness}"
-            validate_id(name)
             definition = make_agent(persona, harness, name=name)
         else:
-            definition = _definition(args.selection[0])
-            name = args.name if args.name is not None else _source_name(definition)
+            raise ValueError("create needs PERSONA+HARNESS or a source .cfg/.tmpl file")
+        validate_id(name)
+        if args.no_token:
+            definition.merge(yapyon.parse("agent:\n  secret:= None\n"))
+        candidate = store.prepare_create(
+            name, definition,
+            path=Path(args.path).expanduser() if args.path is not None else None)
+    else:
+        if _is_source(target):
+            definition = _definition(target)
+            name = _source_name(definition)
+            new_name = args.name
+            store.locate(name)
+        elif "+" in target:
+            name = _agent_for_pair(store, target)
+            new_name = args.name
+            definition = read_document(_stored_config(store, name))
+        else:
+            name = target
             validate_id(name)
-    else:
-        name = args.selection[0]
-        stored = _stored_config(store, name)
-        if args.name is not None and args.name != name and args.name in store.agents():
-            raise ValueError(f"agent {args.name!r} already exists; choose another --name")
-        definition = (_definition(args.selection[1]) if len(args.selection) == 2
-                      else read_document(stored))
-
-    if args.no_token:
-        definition.merge(yapyon.parse("agent:\n  secret:= None\n"))
-
-    if args.create:
-        candidate = store.prepare_create(name, definition,
-                                         path=Path(args.path).expanduser() if args.path is not None else None)
-    else:
-        candidate = store.prepare_update(name, definition, new_name=args.name)
+            new_name = args.name
+            definition = read_document(_stored_config(store, name))
+        if new_name is not None and new_name != name and new_name in store.agents():
+            raise ValueError(f"agent {new_name!r} already exists; choose another --name")
+        if args.no_token:
+            definition.merge(yapyon.parse("agent:\n  secret:= None\n"))
+        candidate = store.prepare_update(name, definition, new_name=new_name)
 
     from .installation import apply_installation, commit_credential, prepare_installation
 
@@ -268,30 +495,44 @@ def _run(args, parser, token):
     except (OSError, UnicodeError, ValueError, yapyon.AkanError, yapyon.Yakamashiwa) as error:
         raise ValueError(
             f"Agent {name!r} configuration was saved at {location}, but installation failed: "
-            f"{_error_text(error, token)}. The saved configuration was kept; retry with --update {name}."
+            f"{_error_text(error, token)}. The saved configuration was kept; retry with "
+            f"update {name}."
         ) from None
-    print(f"{'Created' if args.create else 'Updated'} agent {name!r} at {location}.")
+    print(f"{'Created' if creating else 'Updated'} agent {name!r} at {location}.")
     return 0
 
 
 def main(argv=None):
     """Return an exit status without tracebacks for expected user/configuration errors."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    target = _help_target(argv)
+    if target is not None:
+        sys.stdout.write(_MAIN_HELP if not target else _command_help(target))
+        return 0
+    if argv and argv[0] in ("-v", "--version", "version"):
+        from . import __version__
+
+        print(f"{PROG} {__version__}")
+        return 0
     parser = _parser()
     try:
-        args = parser.parse_args(argv)
-        _validate_options(parser, args)
+        args = parser.parse_args(_normalize_debug(argv))
     except SystemExit as exit_request:
         return exit_request.code
 
     import yapyon
+    from .installation import set_noninteractive
 
+    set_noninteractive(args.no_tty)
     token = None
     try:
-        token = _read_token(args.token) if args.token is not None else None
-        return _run(args, parser, token)
+        token = _read_token(args.token) if getattr(args, "token", None) is not None else None
+        return _run(args, token)
     except (OSError, UnicodeError, ValueError, yapyon.AkanError, yapyon.Yakamashiwa) as error:
         print(f"Error: {_error_text(error, token)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("Cancelled.", file=sys.stderr)
         return 130
+    finally:
+        set_noninteractive(False)

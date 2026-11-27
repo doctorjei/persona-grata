@@ -815,10 +815,94 @@ def test_confirmation_rechecks_path_before_deletion(store, home):
     assert original.is_dir()
 
 
-def test_setup_without_manager_is_keyless(store, capsys):
-    assert inst.setup_store(store, secret_root="team/keys")["defaults"]["secret"] == {
+def fake_managers(monkeypatch, tmp_path, *names):
+    """Executable stand-ins on PATH; production detection and store probes run unpatched."""
+    directory = tmp_path / "detect-bin"
+    directory.mkdir()
+    for name in names:
+        executable = directory / name
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(directory))
+    return directory
+
+
+def test_setup_without_backend_errors_with_guidance(store, monkeypatch, tmp_path, capsys):
+    fake_managers(monkeypatch, tmp_path)
+    configure = Mock()
+    monkeypatch.setattr(store, "configure", configure)
+    with pytest.raises(ValueError, match="No secret backend is available") as error:
+        inst.setup_store(store, secret_root="team/keys")
+    assert "keyless" not in str(error.value)
+    assert "--backend" in str(error.value)
+    configure.assert_not_called()
+    assert capsys.readouterr().out == ""
+
+
+def test_setup_detects_installed_backend(store, monkeypatch, tmp_path, capsys):
+    fake_managers(monkeypatch, tmp_path, "prs", "gpg")
+    assert inst.setup_store(store)["defaults"]["secret"]["backend"] == "prs"
+    assert "Detected secret backend 'prs'" in capsys.readouterr().out
+
+
+def test_setup_auto_selects_deliberate_backend_when_noninteractive(store, monkeypatch, tmp_path, capsys):
+    fake_managers(monkeypatch, tmp_path, "gopass", "prs", "gpg")
+    assert inst.setup_store(store)["defaults"]["secret"]["backend"] == "prs"
+    output = capsys.readouterr()
+    assert "Warning" in output.err
+    assert "prs, gopass" in output.err
+    assert "setup --backend" in output.err
+
+
+def test_forced_noninteractive_overrides_a_terminal(monkeypatch):
+    monkeypatch.setattr(inst.sys.stdin, "isatty", lambda: True)
+    inst.set_noninteractive(True)
+    try:
+        assert not inst._is_interactive()
+    finally:
+        inst.set_noninteractive(False)
+    assert inst._is_interactive()
+
+
+def test_setup_forced_noninteractive_uses_cascade_with_warning(monkeypatch, tmp_path, capsys):
+    fake_managers(monkeypatch, tmp_path, "gopass", "prs", "gpg")
+    monkeypatch.setattr(inst.sys.stdin, "isatty", lambda: True)
+    store = Store(tmp_path / "agents")
+    inst.set_noninteractive(True)
+    try:
+        assert inst.setup_store(store)["defaults"]["secret"]["backend"] == "prs"
+    finally:
+        inst.set_noninteractive(False)
+    output = capsys.readouterr()
+    assert "Warning" in output.err
+    assert "prs, gopass" in output.err
+
+
+def test_setup_asks_interactively_when_several_backends_are_detected(store, monkeypatch, tmp_path, capsys):
+    fake_managers(monkeypatch, tmp_path, "gopass", "pass", "gpg")
+    monkeypatch.setattr(inst, "_is_interactive", lambda: True)
+    monkeypatch.setattr(inst, "_ask", lambda question, default=None: "2")
+    assert inst.setup_store(store)["defaults"]["secret"]["backend"] == "pass"
+    output = capsys.readouterr().out
+    assert "[1] gopass" in output
+    assert "[2] pass" in output
+
+
+def test_setup_hidden_keyless_persists_none_with_warning(store, capsys):
+    assert inst.setup_store(store, backend="keyless", secret_root="team/keys")["defaults"]["secret"] == {
         "backend": None, "root": "team/keys"}
-    assert "No credential backend" in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "Warning" in output.err
+    assert "keyless" not in output.out + output.err
+
+
+def test_setup_keyless_clears_backend_without_running_its_manager(store, monkeypatch):
+    store.settings["defaults"]["secret"] = {"backend": "pass", "root": "retained"}
+    initialized = Mock()
+    monkeypatch.setattr(inst, "_ensure_secret_store", initialized)
+    assert inst.setup_store(store, backend="keyless")["defaults"]["secret"] == {
+        "backend": None, "root": "retained"}
+    initialized.assert_not_called()
 
 
 def test_setup_persists_only_after_manager_initialization(store, monkeypatch):
@@ -853,6 +937,48 @@ def test_setup_rejects_invalid_root_before_manager_initialization(store, monkeyp
         inst.setup_store(store, backend="pass", secret_root=root)
     initialized.assert_not_called()
     assert store.settings == before
+
+
+def test_setup_text_backend_persists_with_plaintext_warning(store, monkeypatch, capsys):
+    initialized = Mock()
+    monkeypatch.setattr(inst, "_ensure_secret_store", initialized)
+    result = inst.setup_store(store, backend="text")
+    assert result["defaults"]["secret"]["backend"] == "text"
+    initialized.assert_not_called()
+    assert "plaintext" in capsys.readouterr().err.lower()
+
+
+def test_text_backend_roundtrip_is_0400_and_purgeable(home, tmp_path):
+    from persona_grata.store import AgentStore, make_agent
+
+    store = AgentStore(tmp_path / "agents")
+    store.configure(defaults={"secret": {"backend": "text"}})
+    store.create("scout", make_agent("ollama", "claude"))
+    manager = store.load("scout")["agent"]["secret"]
+    assert manager["fetch"] == f"cat '{store.root}/.secretstore/.scout'"
+    inst._store_secret(manager, "TEXT_BACKEND_TOKEN")
+    path = store.root / ".secretstore" / ".scout"
+    assert path.read_text() == "TEXT_BACKEND_TOKEN\n"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o400
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    inst._store_secret(manager, "ROTATED_TOKEN")
+    assert inst._fetch_secret(manager) == "ROTATED_TOKEN"
+    inst.purge_secret(manager)
+    assert not path.exists()
+
+
+def test_text_root_can_be_overridden_by_slot_merge(home, tmp_path):
+    import yapyon
+    from persona_grata.store import AgentStore, make_agent
+
+    store = AgentStore(tmp_path / "agents")
+    store.configure(defaults={"secret": {"backend": "text"}})
+    definition = yapyon.merge(make_agent("ollama", "claude"), yapyon.parse(
+        'agent:\n  secret<secret.text>:\n    root: "personal"\n'))
+    store.create("scout", definition)
+    secret = store.load("scout")["agent"]["secret"]
+    assert secret["entry"] == "personal/.scout"
+    assert secret["store"].endswith(f"'{store.root}/personal/.scout'")
 
 
 def test_setup_real_store_persists_only_nested_overrides(home, monkeypatch):
@@ -970,9 +1096,19 @@ def test_setup_materializes_keyless_registry(home):
 
     store = AgentStore(home / "keyless-store")
     assert not store.registry_path.exists()
-    inst.setup_store(store)
+    inst.setup_store(store, backend="keyless")
     assert store.registry_path.exists()
     assert store.settings["defaults"]["secret"]["backend"] is None
+
+
+def test_setup_refusal_never_materializes_registry(home, monkeypatch, tmp_path):
+    from persona_grata.store import AgentStore
+
+    fake_managers(monkeypatch, tmp_path)
+    store = AgentStore(home / "uninitialized-store")
+    with pytest.raises(ValueError, match="No secret backend is available"):
+        inst.setup_store(store)
+    assert not store.registry_path.exists()
 
 
 def test_verification_rejection_happens_before_storing(store, fake_manager, monkeypatch):

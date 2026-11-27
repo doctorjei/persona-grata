@@ -23,11 +23,11 @@ agent<agent._DEFAULT_>:
 ```
 
 ```bash
-pg --create orion.cfg
+pg create orion.cfg
 ```
 
 `secret: None` makes this example keyless; it does not prove the example endpoint accepts
-unauthenticated requests. To use a real token, configure a manager with `pg --setup`, remove
+unauthenticated requests. To use a real token, configure a manager with `pg setup`, remove
 `secret: None`, and supply the token when requested or use `--token FILE`.
 
 [agents-example.yaml](agents-example.yaml) is another complete single-agent document. Its retained
@@ -51,11 +51,11 @@ agent<agent._DEFAULT_>:
 ```
 
 ```bash
-pg --create local_review.cfg --path ~/agents/review
+pg create local_review.cfg --path ~/agents/review
 ```
 
 Names and directories are independent. `--name` can override the document's name at creation, and
-`pg --update local_review --name reviewer` renames it without moving the directory.
+`pg update local_review --name reviewer` renames it without moving the directory.
 A registered name is the selector for later operations; a persona/harness pair does not uniquely
 identify an agent.
 
@@ -173,10 +173,10 @@ Wrappers fetch credentials through the agent's selected backend at launch; PG ne
 token backend or `.secret_path` pointer. Keep the manager usable without an unattended passphrase prompt.
 
 ```bash
-pg orion                          # Show the saved document; no changes
-pg --update orion revised.cfg     # Replace its definition and reinstall
-pg --export orion-copy.cfg orion  # Export an existing registered agent
-pg --remove orion                 # Confirm removal; manager entries are retained
+pg getconfig orion                          # Show the saved document; no changes
+pg update revised.cfg                       # Reinstall from a document naming orion
+pg getconfig orion --write orion-copy.cfg   # Export an existing registered agent
+pg rm orion                                 # Confirm removal; manager entries are retained
 ```
 
 Removal deletes the registered agent directory, including any files you added, while retaining shared

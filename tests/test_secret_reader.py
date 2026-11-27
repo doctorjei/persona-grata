@@ -44,11 +44,11 @@ def reader_store(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("explicit_store", [False, True])
-def test_get_secret_prints_only_credential_without_writes(reader_store, monkeypatch, capsys, explicit_store):
+def test_getsecret_prints_only_credential_without_writes(reader_store, monkeypatch, capsys, explicit_store):
     before = snapshot(reader_store.root)
     fetch = Mock(return_value=TOKEN)
     monkeypatch.setattr(installation, "fetch_secret", fetch)
-    arguments = ["--get-secret", "scout"]
+    arguments = ["getsecret", "scout"]
     if explicit_store:
         monkeypatch.setenv("AGENT_STORE_DIR", str(reader_store.root / "unused"))
         arguments += ["--store", str(reader_store.root)]
@@ -63,7 +63,7 @@ def test_get_secret_prints_only_credential_without_writes(reader_store, monkeypa
 
 
 @pytest.mark.parametrize("selection", ["gopass", "custom"])
-def test_get_secret_uses_agent_backend_not_runtime_default(reader_store, monkeypatch, capsys, selection):
+def test_getsecret_uses_agent_backend_not_runtime_default(reader_store, monkeypatch, capsys, selection):
     if selection == "gopass":
         definition = yapyon.merge(make_agent("minimax", "claude"), yapyon.parse(
             'agent:\n  secret<secret.gopass>:\n    entry: "shared/key"\n'))
@@ -83,7 +83,7 @@ def test_get_secret_uses_agent_backend_not_runtime_default(reader_store, monkeyp
     before = snapshot(reader_store.root)
     fetch = Mock(return_value=TOKEN)
     monkeypatch.setattr(installation, "fetch_secret", fetch)
-    assert cli.main(["--get-secret", "selected"]) == 0
+    assert cli.main(["getsecret", "selected"]) == 0
     output = capsys.readouterr()
     assert output.out == TOKEN + "\n" and output.err == ""
     fetch.assert_called_once_with(resolved["agent"]["secret"])
@@ -91,27 +91,27 @@ def test_get_secret_uses_agent_backend_not_runtime_default(reader_store, monkeyp
     assert snapshot(reader_store.root) == before
 
 
-def test_get_secret_keyless_fails_without_fetch(reader_store, monkeypatch, capsys):
+def test_getsecret_without_credential_fails_without_fetch(reader_store, monkeypatch, capsys):
     reader_store.create("public", yapyon.merge(make_agent("ollama", "codex"),
                                                yapyon.parse("agent:\n  secret:= None\n")))
-    fetch = Mock(side_effect=AssertionError("keyless agent tried a credential fetch"))
+    fetch = Mock(side_effect=AssertionError("credential-free agent tried a credential fetch"))
     monkeypatch.setattr(installation, "fetch_secret", fetch)
     before = snapshot(reader_store.root)
-    assert cli.main(["--get-secret", "public"]) == 1
+    assert cli.main(["getsecret", "public"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
-    assert "keyless" in output.err
+    assert "no credential configured" in output.err
     fetch.assert_not_called()
     assert snapshot(reader_store.root) == before
 
 
 @pytest.mark.parametrize("missing_store", [False, True])
-def test_get_secret_unknown_agent_never_creates_store(reader_store, tmp_path, monkeypatch, capsys, missing_store):
+def test_getsecret_unknown_agent_never_creates_store(reader_store, tmp_path, monkeypatch, capsys, missing_store):
     fetch = Mock()
     monkeypatch.setattr(installation, "fetch_secret", fetch)
     root = tmp_path / "missing" if missing_store else reader_store.root
     before = snapshot(root)
-    assert cli.main(["--store", str(root), "--get-secret", "unknown"]) == 1
+    assert cli.main(["getsecret", "unknown", "--store", str(root)]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     assert "unknown agent" in output.err
@@ -124,31 +124,31 @@ def test_get_secret_unknown_agent_never_creates_store(reader_store, tmp_path, mo
 @pytest.mark.parametrize("extra", [
     ["extra"], ["--create"], ["--update"], ["--remove"], ["--export", "out.cfg"], ["--setup"],
     ["--name", "new"], ["--path", "elsewhere"], ["--token", "missing"], ["--no-token"],
-    ["--verify"], ["--no-wrapper"], ["--yes"], ["--force"], ["--backend", "pass"],
-    ["--secret-root", "other"],
+    ["--verify"], ["--no-wrapper"], ["--backend", "pass"], ["--secret-root", "other"],
+    ["--keyless"], ["--list-backends"], ["--purge"], ["--resolve"], ["--non-interactive"],
 ])
-def test_get_secret_rejects_conflicts_before_store_or_token_read(monkeypatch, capsys, extra):
+def test_getsecret_rejects_conflicts_before_store_or_token_read(monkeypatch, capsys, extra):
     constructor = Mock(side_effect=AssertionError("invalid options constructed a store"))
     monkeypatch.setattr("persona_grata.store.AgentStore", constructor)
     monkeypatch.setattr(cli, "_read_token", Mock(side_effect=AssertionError("read token input")))
-    assert cli.main(["--get-secret", "scout", *extra]) == 2
+    assert cli.main(["getsecret", "scout", *extra]) == 2
     output = capsys.readouterr()
     assert output.out == ""
-    assert "error:" in output.err
+    assert "error" in output.err
     constructor.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["../escape", "bad-name", "9agent", "café", ""])
-def test_get_secret_validates_name_before_store(monkeypatch, capsys, name):
+def test_getsecret_validates_name_before_store(monkeypatch, capsys, name):
     constructor = Mock(side_effect=AssertionError("invalid name constructed a store"))
     monkeypatch.setattr("persona_grata.store.AgentStore", constructor)
-    assert cli.main(["--get-secret", name]) == 1
+    assert cli.main(["getsecret", name]) == 1
     assert capsys.readouterr().out == ""
     constructor.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["missing", "exit", "empty", "unicode", "multiline", "timeout"])
-def test_get_secret_backend_failures_have_no_secret_output(reader_store, monkeypatch, capsys, failure):
+def test_getsecret_backend_failures_have_no_secret_output(reader_store, monkeypatch, capsys, failure):
     monkeypatch.setattr(installation.shutil, "which", lambda name: None if failure == "missing" else "/fake/pass")
 
     def failed(argv, **kwargs):
@@ -163,7 +163,7 @@ def test_get_secret_backend_failures_have_no_secret_output(reader_store, monkeyp
 
     monkeypatch.setattr(installation.subprocess, "run", failed)
     before = snapshot(reader_store.root)
-    assert cli.main(["--get-secret", "scout"]) == 1
+    assert cli.main(["getsecret", "scout"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     assert "Error:" in output.err
@@ -172,16 +172,16 @@ def test_get_secret_backend_failures_have_no_secret_output(reader_store, monkeyp
     assert snapshot(reader_store.root) == before
 
 
-def test_get_secret_interrupt_has_no_stdout(reader_store, monkeypatch, capsys):
+def test_getsecret_interrupt_has_no_stdout(reader_store, monkeypatch, capsys):
     monkeypatch.setattr(installation, "fetch_secret", Mock(side_effect=KeyboardInterrupt))
-    assert cli.main(["--get-secret", "scout"]) == 130
+    assert cli.main(["getsecret", "scout"]) == 130
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == "Cancelled.\n"
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_get_secret_real_subprocess_suppresses_manager_diagnostics(reader_store, tmp_path, fail):
+def test_getsecret_real_subprocess_suppresses_manager_diagnostics(reader_store, tmp_path, fail):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     manager = bin_dir / "pass"
@@ -199,7 +199,7 @@ exit "$FAKE_READER_EXIT"
         "FAKE_READER_EXIT": "7" if fail else "0",
     }
     before = snapshot(reader_store.root)
-    result = subprocess.run([sys.executable, "-m", "persona_grata", "--get-secret", "scout"],
+    result = subprocess.run([sys.executable, "-m", "persona_grata", "getsecret", "scout"],
                             env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=20)
     assert result.returncode == (1 if fail else 0)
     assert result.stdout == ("" if fail else TOKEN + "\n")

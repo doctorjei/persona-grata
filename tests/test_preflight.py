@@ -48,7 +48,7 @@ def backend(environment, monkeypatch):
 
 
 def create(environment, *options):
-    return cli.main(["--create", "ollama", "claude", "--name", "test_agent", *options])
+    return cli.main(["create", "ollama+claude", "--name", "test_agent", *options])
 
 
 def test_keyless_with_token_leaves_even_fresh_store_absent(environment, monkeypatch, capsys):
@@ -156,7 +156,7 @@ def test_native_and_wrapper_validation_precedes_registration(environment, backen
     source.write_text('agent<agent._DEFAULT_>:\n  name: "test_agent"\n  persona<persona.ollama>: {}\n'
                       f'  harness<harness.claude>:\n    {override}\n')
     before = snapshot(environment.home)
-    assert cli.main(["--create", str(source), "--token", str(environment.key)]) == 1
+    assert cli.main(["create", str(source), "--token", str(environment.key)]) == 1
     assert snapshot(environment.home) == before
     backend.store.assert_not_called()
     backend.readiness.assert_not_called()
@@ -241,7 +241,7 @@ def test_agent_backend_override_reaches_preflight_import_and_wrapper(environment
 
     backend.store.side_effect = imported
     backend.fetch.side_effect = readback
-    assert cli.main(["--create", str(source), "--name", "selected", "--token", str(environment.key)]) == 0
+    assert cli.main(["create", str(source), "--name", "selected", "--token", str(environment.key)]) == 0
     selected = environment.store.load("selected")["agent"]["secret"]
     backend.readiness.assert_called_once_with(selected, writing=True)
     backend.store.assert_called_once_with(selected, TOKEN)
@@ -265,10 +265,11 @@ def test_update_and_rename_preflight_failure_preserves_previous_installation(env
     assert create(environment) == 0
     source = environment.home / "bad-update.cfg"
     definition = make_agent("ollama", "claude")
-    definition.merge(yapyon.parse('agent:\n  harness:\n    wrapper_env: {"bad-name": "value"}\n'))
+    definition.merge(yapyon.parse(
+        'agent:\n  name: "test_agent"\n  harness:\n    wrapper_env: {"bad-name": "value"}\n'))
     write_document(definition, source)
     before = snapshot(environment.home)
-    assert cli.main(["--update", "test_agent", str(source), "--name", "renamed"]) == 1
+    assert cli.main(["update", str(source), "--name", "renamed"]) == 1
     assert snapshot(environment.home) == before
     assert list(environment.store.agents()) == ["test_agent"]
 

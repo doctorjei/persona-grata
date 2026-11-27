@@ -44,7 +44,18 @@ def _fail(message):
     raise ValueError(message)
 
 
+_FORCE_NONINTERACTIVE = False
+
+
+def set_noninteractive(forced):
+    """Force prompt-free operation for the current CLI invocation."""
+    global _FORCE_NONINTERACTIVE
+    _FORCE_NONINTERACTIVE = bool(forced)
+
+
 def _is_interactive():
+    if _FORCE_NONINTERACTIVE:
+        return False
     try:
         return sys.stdin.isatty()
     except Exception:
@@ -147,6 +158,12 @@ def _command_argv(manager, action):
     return argv
 
 
+def _warn_plaintext(name):
+    if name in ("text", "plaintext"):
+        print("Warning: plaintext credential files; use a password manager when possible.",
+              file=sys.stderr)
+
+
 def _secret_probe(manager):
     probe = manager.get("probe") or _command_argv(manager, "fetch")[0]
     if not isinstance(probe, str) or not probe or shutil.which(probe) is None:
@@ -201,6 +218,21 @@ def _store_secret(manager, token):
         _fail("Secret backend could not store the credential.")
 
 
+def purge_secret(manager):
+    """Delete the backend's stored entry after the user has confirmed removal."""
+    _secret_probe(manager)
+    argv = _command_argv(manager, "delete")
+    try:
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=_SECRET_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _fail("Secret backend timed out deleting the credential (prime gpg-agent if needed).")
+    except OSError:
+        _fail("Secret backend could not run its delete command.")
+    if proc.returncode:
+        _fail("Secret backend could not delete the credential.")
+
+
 def _run_manager(argv, what):
     """Run credential-free setup commands; the tool's diagnostics are useful here."""
     try:
@@ -250,6 +282,13 @@ def _wizard_choose(question, options, default):
         if answer == letter.lower():
             return value
     _fail(f"Answer one of {', '.join(options)}.")
+
+
+def _choose_detected_backend(detected):
+    print("Detected secret backends:\n" + "\n".join(
+        f"[{index}] {name}" for index, name in enumerate(detected, 1)))
+    options = {str(index): (name, name) for index, name in enumerate(detected, 1)}
+    return _wizard_choose("Which backend should hold credentials", options, "1")
 
 
 def _wizard_pass():
@@ -331,12 +370,28 @@ def _ensure_secret_store(backend):
     {"pass": _wizard_pass, "gopass": _wizard_gopass, "prs": _wizard_prs}[backend]()
 
 
-def setup_store(store, *, backend=None, secret_root=None):
-    """Initialize a selected manager, then persist default credential settings.
+# Deliberate installs over distro defaults: prs and gopass beat a default pass.
+_BUNDLED_BACKENDS = ("prs", "gopass", "pass")
 
-    No backend (and none already configured) is explicitly keyless.  Custom
-    managers must already be initialized. ``secret_root`` is an entry prefix,
-    not the manager's on-disk store directory.
+
+def detect_backends():
+    """Installed bundled secret backends, most-deliberate first."""
+    return [name for name in _BUNDLED_BACKENDS if shutil.which(name) is not None]
+
+
+def backend_status():
+    """Bundled backends in preference order with their executable paths, if found."""
+    return [(name, shutil.which(name)) for name in _BUNDLED_BACKENDS]
+
+
+def setup_store(store, *, backend=None, secret_root=None):
+    """Initialize a selected or detected manager, then persist default credential settings.
+
+    With no backend selected or configured, installed backends are detected in
+    preference order.  ``backend="keyless"`` is an unwritten explicit opt-out
+    that persists no default backend.  Custom managers must already be
+    initialized. ``secret_root`` is an entry prefix, not the manager's on-disk
+    store directory.
     """
     settings = store.settings["defaults"]["secret"]
     selected = backend if backend is not None else settings["backend"]
@@ -344,22 +399,41 @@ def setup_store(store, *, backend=None, secret_root=None):
     if secret_root is not None:
         validate_entry(secret_root)
         changes["root"] = secret_root
-    if selected:
-        name = selected.get("name") if isinstance(selected, dict) else selected
-        if not isinstance(name, str) or not name:
-            _fail("Secret backend must have a name.")
-        if name in ("pass", "gopass", "prs"):
-            _ensure_secret_store(name)
-        elif isinstance(selected, dict):
-            probe = selected.get("probe")
-            if not probe or shutil.which(probe) is None:
-                _fail(f"Custom secret backend '{name}' has no installed probe executable; initialize it by hand.")
+    if backend == "keyless":
+        changes["backend"] = None
+        print("Warning: no default secret backend configured; agents that need credentials "
+              "will have none.", file=sys.stderr)
+        return store.configure(defaults={"secret": changes})
+    if selected is None:
+        detected = detect_backends()
+        if not detected:
+            _fail("No secret backend is available; install pass, gopass or prs, or select one "
+                  "with --backend.")
+        selected = detected[0]
+        if len(detected) > 1:
+            if _is_interactive():
+                selected = _choose_detected_backend(detected)
+            else:
+                print(f"Warning: multiple secret backends detected ({', '.join(detected)}); "
+                      f"using '{selected}'. Specify setup --backend to choose.", file=sys.stderr)
         else:
-            _fail(f"Secret backend '{name}' has no guided setup; configure and initialize it by hand.")
-        if backend is not None:
-            changes["backend"] = backend
+            print(f"Detected secret backend '{selected}'.")
+        changes["backend"] = selected
+    name = selected.get("name") if isinstance(selected, dict) else selected
+    if not isinstance(name, str) or not name:
+        _fail("Secret backend must have a name.")
+    if name in _BUNDLED_BACKENDS:
+        _ensure_secret_store(name)
+    elif name == "text":
+        _warn_plaintext(name)
+    elif isinstance(selected, dict):
+        probe = selected.get("probe")
+        if not probe or shutil.which(probe) is None:
+            _fail(f"Custom secret backend '{name}' has no installed probe executable; initialize it by hand.")
     else:
-        print("No credential backend configured; agents without secrets are keyless.")
+        _fail(f"Secret backend '{name}' has no guided setup; configure and initialize it by hand.")
+    if backend is not None:
+        changes["backend"] = backend
     return store.configure(defaults={"secret": changes}) if changes else store.configure()
 
 
@@ -645,6 +719,8 @@ def prepare_installation(resolved, *, name=None, token=None, verify=False, insta
             _fail("This agent is keyless; there is nowhere to store the supplied token.")
     elif not isinstance(manager, dict) or not manager:
         _fail("Agent requests a credential but no secret backend is configured; run store setup first.")
+    else:
+        _warn_plaintext(manager.get("name"))
     for target in (config_dir / _OWNER_FILE, *((native_file,) if native_file is not None else ())):
         check_write_path(target)
     shell_file = shell_before = shell_content = None

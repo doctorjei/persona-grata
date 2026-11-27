@@ -34,7 +34,7 @@ DEFAULT_FIELDS = {
     "dialect": DIALECT_FIELDS,
     "secret": {
         "backend": None, "root": None, "entry": None, "fetch": None,
-        "store": None, "probe": None, "check": None,
+        "store": None, "probe": None, "check": None, "delete": None,
     },
 }
 
@@ -246,7 +246,7 @@ def _secret(value, field, *, partial):
         validate_entry(record["root"])
     if "entry" in record:
         validate_entry(record["entry"])
-    for key in ("fetch", "store", "check"):
+    for key in ("fetch", "store", "check", "delete"):
         if key in record:
             _command(record[key], field + "." + key, required=key == "fetch",
                      entry=None if partial else record["entry"])

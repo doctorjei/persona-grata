@@ -3,8 +3,10 @@
 #
 
 runtime<>:
-  agent_path<>: {}        # Agent config path; supplied by invocation.
-  defaults<>: {}          # Default values (set by config / environment / system)
-  secret_backend<>: {}    # Default password manager for every agent's key; {} = none.
+  agent_path<>: {}                # Agent config path; supplied by invocation.
+  defaults<>: {}                  # Default values (from config / environment / system)
+  secret_backend<>: {}            # Default credential manager; {} = none.
+  store_root<>: None              # Agent store root (absolute)
+  secret_store<>: ".secretstore"  # Secret location prefix in the agent store
 
 agent<>: {}

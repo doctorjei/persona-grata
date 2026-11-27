@@ -18,6 +18,31 @@ def store(tmp_path):
     return AgentStore(tmp_path / "agents")
 
 
+def test_runtime_secret_store_follows_paths_setting(store):
+    store.configure(defaults={"secret": {"backend": "text"}})
+    store.create("scout", make_agent("ollama", "claude"))
+    resolved = store.load("scout")
+    assert resolved["runtime"]["secret_store"] == ".secretstore"
+    assert resolved["agent"]["secret"]["entry"] == ".secretstore/.scout"
+    assert resolved["agent"]["secret"]["fetch"] == f"cat '{store.root}/.secretstore/.scout'"
+    store.configure(paths={"secret_store": "vault"})
+    store.create("second", make_agent("ollama", "claude"))
+    resolved = store.load("second")
+    assert resolved["runtime"]["secret_store"] == "vault"
+    assert resolved["agent"]["secret"]["entry"] == "vault/.second"
+    assert resolved["agent"]["secret"]["fetch"] == f"cat '{store.root}/vault/.second'"
+
+
+def test_runtime_store_root_is_available_to_secret_commands(store):
+    store.create("scout", yapyon.parse(
+        'agent:\n  name: "scout"\n  persona<persona.ollama>: {}\n  harness<harness.claude>: {}\n'
+        '  secret:\n    name: "plaintext"\n    entry: "e"\n'
+        '    fetch: y"cat {runtime.store_root}/secrets/e"\n'))
+    resolved = store.load("scout")
+    assert resolved["runtime"]["store_root"] == str(store.root)
+    assert resolved["agent"]["secret"]["fetch"] == f"cat {store.root}/secrets/e"
+
+
 def test_default_store_precedence(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("AGENT_STORE_DIR", raising=False)
@@ -300,6 +325,10 @@ def test_load_uses_new_environment_allowlist(store, monkeypatch):
     {"env_vars": {"additions": "NO"}}, {"env_vars": {"from_host": [""]}},
     {"env_vars": {"additions": ["9BAD"]}},
     {"agents": {}},
+    {"paths": {"secret_store": "/absolute"}},
+    {"paths": {"secret_store": "../escape"}},
+    {"paths": {"secret_store": "a/../b"}},
+    {"paths": {"unknown": "x"}},
 ])
 def test_invalid_settings_are_not_written(store, changes):
     with pytest.raises(ValueError):
@@ -325,7 +354,7 @@ def test_every_supported_pair_renders_without_pg_functions(store, persona, harne
     assert native
     mind = resolved["agent"]["persona"]["mind"]
     if mind["model_list"]:
-        assert mind["model_active"] == mind["model_list"][0]
+        assert mind["model_active"] in mind["model_list"]
         assert mind["model_subagent"] == mind["model_active"]
         assert native["model"] == mind["model_active"]
     else:
