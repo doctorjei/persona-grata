@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Adopt candidate profile `agents-yapyon-v0.6.6` as the written marker. Reads accept the declared
+  minimum compatible read marker `agents-yapyon-v0.6.5` without relabeling; `v0.1`, unknown and
+  newer markers remain unsupported, and a marker edit is not a migration.
+- `rm --purge` also removes an emptied plaintext-backend `paths.secret_store` directory. A failed
+  credential removal still fails the purge; a nonempty or already-missing directory is left as is.
+
 ## [0.0.8] — 2026-11-10
 
 ### Changed

@@ -15,7 +15,8 @@ from .composition import (
 )
 from .identifiers import validate_id
 from .defaults import bind_defaults, defaults_source, overlay as _overlay
-from .schema import FORMAT, validate_defaults, validate_definition, validate_env_name
+from .schema import (FORMAT, MIN_READ_FORMAT, READ_FORMATS, validate_defaults,
+                     validate_definition, validate_env_name)
 from . import yapyon_io as yio
 
 
@@ -84,8 +85,9 @@ class AgentStore:
         unknown = data.keys() - self._defaults().keys()
         if unknown:
             raise ValueError("unknown store settings: " + ", ".join(sorted(unknown)))
-        if data["format"] != FORMAT:
-            raise ValueError(f"unsupported agent store format: {data['format']!r}")
+        if data["format"] not in READ_FORMATS:
+            raise ValueError(f"unsupported agent store format: {data['format']!r}; expected "
+                             f"{FORMAT} or compatible predecessor {MIN_READ_FORMAT}")
         validate_defaults(data["defaults"])
         paths_config = data["paths"]
         if (not isinstance(paths_config, dict)
@@ -269,8 +271,9 @@ class AgentStore:
                     raise ValueError(f"agent requires a {kind} definition")
         if "format" in agent:
             marker = agent["format"]
-            if marker.kind != "scalar" or marker.value != FORMAT:
-                raise ValueError(f"unsupported agent format; expected {FORMAT}")
+            if marker.kind != "scalar" or marker.value not in READ_FORMATS:
+                raise ValueError(f"unsupported agent format; expected {FORMAT} or compatible "
+                                 f"predecessor {MIN_READ_FORMAT}")
 
     def _prepare(self, definition, name, data, *, components, inputs=None):
         if definition.root.kind != "mapping" or set(definition.keys()) != {"agent"}:

@@ -1,4 +1,4 @@
-"""Typed, non-mutating validation for the agents-yapyon-v0.6.5 profile.
+"""Typed, non-mutating validation for the agents-yapyon-v0.6.6 profile.
 
 Validation never resolves source, contacts an endpoint or executes manager commands.
 The defaults schema also describes record versus whole-data binding boundaries.
@@ -12,7 +12,12 @@ from urllib.parse import urlsplit
 from .identifiers import validate_id
 
 
-FORMAT = "agents-yapyon-v0.6.5"
+FORMAT = "agents-yapyon-v0.6.6"
+# Oldest present marker this reader accepts. The read range is
+# [MIN_READ_FORMAT, FORMAT]; a marker selects no semantics and is never
+# relabeled or migrated by reading.
+MIN_READ_FORMAT = "agents-yapyon-v0.6.5"
+READ_FORMATS = frozenset({MIN_READ_FORMAT, FORMAT})
 
 DIALECT_FIELDS = {
     "api_uri": None,
@@ -299,8 +304,9 @@ def validate_definition(agent, *, name, path):
     if unknown:
         raise ValueError("unknown agent fields: " + ", ".join(sorted(unknown)))
     _required(record, {"format", "name", "persona", "harness", "secret"}, "agent")
-    if record["format"] != FORMAT:
-        raise ValueError("unsupported agent format; expected " + FORMAT)
+    if record["format"] not in READ_FORMATS:
+        raise ValueError(f"unsupported agent format; expected {FORMAT} or compatible "
+                         f"predecessor {MIN_READ_FORMAT}")
     validate_id(name)
     if record["name"] != name:
         raise ValueError("agent.name must match the selected registered name")

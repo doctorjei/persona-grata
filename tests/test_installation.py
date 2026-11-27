@@ -965,6 +965,36 @@ def test_text_backend_roundtrip_is_0400_and_purgeable(home, tmp_path):
     assert inst._fetch_secret(manager) == "ROTATED_TOKEN"
     inst.purge_secret(manager)
     assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_text_purge_keeps_a_nonempty_secret_store(home, tmp_path):
+    from persona_grata.store import AgentStore, make_agent
+
+    store = AgentStore(tmp_path / "agents")
+    store.configure(defaults={"secret": {"backend": "text"}})
+    store.create("scout", make_agent("ollama", "claude"))
+    store.create("ranger", make_agent("ollama", "claude"))
+    scout = store.load("scout")["agent"]["secret"]
+    ranger = store.load("ranger")["agent"]["secret"]
+    inst._store_secret(scout, "SCOUT_TOKEN")
+    inst._store_secret(ranger, "RANGER_TOKEN")
+    secret_dir = store.root / ".secretstore"
+    inst.purge_secret(scout)
+    assert not (secret_dir / ".scout").exists()
+    assert (secret_dir / ".ranger").read_text() == "RANGER_TOKEN\n"
+    inst.purge_secret(ranger)
+    assert not secret_dir.exists()
+
+
+def test_text_purge_tolerates_a_missing_secret_store(home, tmp_path):
+    from persona_grata.store import AgentStore, make_agent
+
+    store = AgentStore(tmp_path / "agents")
+    store.configure(defaults={"secret": {"backend": "text"}})
+    store.create("scout", make_agent("ollama", "claude"))
+    manager = store.load("scout")["agent"]["secret"]
+    inst.purge_secret(manager)  # no token file and no .secretstore directory
 
 
 def test_text_root_can_be_overridden_by_slot_merge(home, tmp_path):
@@ -990,7 +1020,7 @@ def test_setup_real_store_persists_only_nested_overrides(home, monkeypatch):
     result = inst.setup_store(store, backend="pass", secret_root="team/keys")
     assert result["defaults"]["secret"] == {"backend": "pass", "root": "team/keys"}
     assert yapyon.loads_record(store.registry_path.read_text()) == {
-        "format": "agents-yapyon-v0.6.5",
+        "format": "agents-yapyon-v0.6.6",
         "defaults": {"secret": {"backend": "pass", "root": "team/keys"}}}
 
 

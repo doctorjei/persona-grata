@@ -24,7 +24,7 @@ def test_packaged_defaults_are_the_current_literal_schema():
         XDG_CONFIG_DIRS XDG_CONFIG_HOME XDG_DATA_DIRS XDG_DATA_HOME XDG_RUNTIME_DIR
         XDG_STATE_HOME""".split()
     assert data == {
-        "format": "agents-yapyon-v0.6.5",
+        "format": "agents-yapyon-v0.6.6",
         "agents": {},
         "defaults": {"persona": {}, "harness": {}, "dialect": {},
                      "secret": {"backend": None, "root": "agents"}},

@@ -8,11 +8,11 @@ import yapyon
 
 from persona_grata import AgentStore, make_agent
 from persona_grata.composition import compose, read_document
-from persona_grata.schema import FORMAT
+from persona_grata.schema import FORMAT, MIN_READ_FORMAT
 
 
 BARE = '''agent:
-  format: "agents-yapyon-v0.6.5"
+  format: "agents-yapyon-v0.6.6"
   name: "authored"
   secret: None
   persona:
@@ -209,14 +209,41 @@ def test_new_nonempty_registry_identifies_its_profile(tmp_path):
     assert yapyon.loads_record(store.registry_path.read_text())["format"] == FORMAT
 
 
-def test_explicit_profile_rejects_old_markers_without_relabeling(tmp_path):
+@pytest.mark.parametrize("marker", ["agents-yapyon-v0.1", "agents-yapyon-v0.6.7"])
+def test_explicit_profile_rejects_unsupported_markers_without_relabeling(tmp_path, marker):
     store, path = seed(tmp_path)
-    original = store.registry_path.read_text().replace(FORMAT, "agents-yapyon-v0.1")
+    original = store.registry_path.read_text().replace(FORMAT, marker)
     store.registry_path.write_text(original)
     with pytest.raises(ValueError, match="unsupported"):
         store.load("scout")
     assert store.registry_path.read_text() == original
     assert (path / "agent.cfg").read_text() == BARE
+
+
+@pytest.mark.parametrize("where", ["registry", "agent", "both"])
+def test_compatible_predecessor_markers_are_read_without_relabeling(tmp_path, where):
+    store, path = seed(tmp_path)
+    registry_text = store.registry_path.read_text()
+    agent_text = (path / "agent.cfg").read_text()
+    if where in ("registry", "both"):
+        registry_text = registry_text.replace(FORMAT, MIN_READ_FORMAT)
+        store.registry_path.write_text(registry_text)
+    if where in ("agent", "both"):
+        agent_text = agent_text.replace(FORMAT, MIN_READ_FORMAT)
+        (path / "agent.cfg").write_text(agent_text)
+    loaded = store.load("scout")
+    assert loaded["agent"]["format"] in {FORMAT, MIN_READ_FORMAT}
+    assert loaded["agent"]["name"] == "scout"
+    assert store.registry_path.read_text() == registry_text
+    assert (path / "agent.cfg").read_text() == agent_text
+
+
+@pytest.mark.parametrize("marker", ["agents-yapyon-v0.1", "agents-yapyon-v0.6.7"])
+def test_unsupported_agent_marker_is_rejected(tmp_path, marker):
+    store, path = seed(tmp_path)
+    (path / "agent.cfg").write_text(BARE.replace(FORMAT, marker))
+    with pytest.raises(ValueError, match="unsupported agent format"):
+        store.load("scout")
 
 
 def test_default_backend_uses_the_same_single_branch_include_adapter(tmp_path):

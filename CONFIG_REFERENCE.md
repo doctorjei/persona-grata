@@ -58,7 +58,7 @@ registered agent paths. New nonempty registries include their profile marker. A 
 or comments-only file uses the defaults. Invalid nonempty content is an error.
 
 ```yapyon
-format: "agents-yapyon-v0.6.5"
+format: "agents-yapyon-v0.6.6"
 defaults:
   secret:
     backend: "pass"
@@ -71,7 +71,7 @@ env_vars:
 
 | Setting | Type | Meaning |
 |---------|------|---------|
-| `format` | `str` | `"agents-yapyon-v0.6.5"`; identifies the registry schema |
+| `format` | `str` | `"agents-yapyon-v0.6.6"`; identifies the registry schema |
 | `defaults` | mapping | Recursive reusable specification fields in persona, harness, dialect and secret groups |
 | `agents` | mapping | Agent name to `{path: "/absolute/directory"}`; default `{}` |
 | `paths` | mapping | `shared: "shared"`, `entries: "entries"`, `secret_store: ".secretstore"`; configured store locations |
@@ -139,8 +139,10 @@ installed as PG shell functions; use `--no-wrapper`. A persona/harness pair is n
 
 ### `agent.format`
 
-String, `"agents-yapyon-v0.6.5"`; supplied by the selected profile if omitted. A present different
-marker or computed marker is refused, not rewritten. `agent._BUILTIN_` declares it; `agent._DEFAULT_` inherits it.
+String, `"agents-yapyon-v0.6.6"`; supplied by the selected profile if omitted. The current marker
+and the declared minimum compatible read marker (`agents-yapyon-v0.6.5`) are accepted without
+relabeling; any other present marker or a computed marker is refused, not rewritten.
+`agent._BUILTIN_` declares it; `agent._DEFAULT_` inherits it.
 
 ### `agent.name`
 
@@ -421,8 +423,7 @@ custom managers must already be configured and initialized.
 
 Installation, preflight, launch wrappers, and `pg getsecret NAME` use the selected `agent.secret`.
 Credential reads and writes go through the manager, not direct `gpg` encryption. Setup assistance may
-invoke `gpg` to create a recipient key. Persona-Grata does not create a plaintext token backend or
-`.secret_path` pointer.
+invoke `gpg` to create a recipient key. Persona-Grata does not create a `.secret_path` pointer.
 
 Creation/update checks the backend and installation targets before saving PG state. Imported credentials
 are read back before registration. A late filesystem failure can still leave saved agent source; the
@@ -521,9 +522,11 @@ base inheritance when provisioning; reads also accept retained agent inheritance
 
 ## Migration Boundary
 
-This development version implements candidate `agents-yapyon-v0.6.5`. Older profiles such as `v0.1`
-are unsupported, not aliases; a marker edit is not a migration. No existing store is relabeled or
-migrated automatically. Preserve old data and migrate only through separately validated operations.
+This development version implements candidate `agents-yapyon-v0.6.6`. `agents-yapyon-v0.6.5` is
+accepted as the declared minimum compatible read marker and is read without being relabeled;
+profiles outside the declared read range, such as `v0.1`, and unknown or newer markers are
+unsupported. A marker edit is not a migration, and no existing store is relabeled or migrated
+automatically. Preserve old data and migrate only through separately validated operations.
 
 This agent-first format does not read the former persona matrix,
 `<old-persona-store>/persona_store.cfg`, or `<old-persona-store>/agent_names.cfg` as a compatibility schema. Recreate agents as single-agent slot documents and

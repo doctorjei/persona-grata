@@ -191,8 +191,9 @@ refused. Keep hand-authored source files separately if their formatting matters.
 Runtime owns `runtime.agent_path`, `runtime.defaults`, and `runtime.secret_backend`; do not supply
 them in agent files. The runtime backend is a default; credential operations use the resolved
 `agent.secret`. `agent.path` is disallowed. Use `--path` at creation and the name-to-path registry afterward.
-This development version uses `agents-yapyon-v0.6.5`, not the older `v0.1` profile. There are no
-marker aliases or automatic migrations; retain older stores until an explicit migration is validated.
+This development version uses `agents-yapyon-v0.6.6`, not the older `v0.1` profile.
+`agents-yapyon-v0.6.5` is read as the declared minimum compatible predecessor without relabeling;
+`v0.1` and unknown markers are unsupported. A marker edit is not a migration.
 Former persona-matrix files must also be rewritten.
 
 See the [Config Reference Manual](CONFIG_REFERENCE.md) for the complete field list and store layout.

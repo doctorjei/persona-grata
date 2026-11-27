@@ -189,9 +189,11 @@ a whole value without converting it to text. Runtime supplies the agent director
 defaults, and default secret backend; credential operations use each agent's selected backend.
 Agent documents cannot set `agent.path`.
 
-This version targets candidate profile `agents-yapyon-v0.6.5`. Defaults use ordinary
-yapyon composition; candidate-standard adoption remains separate from these checks. Older markers,
-including `v0.1`, are not aliases and are not migrated automatically. Defaults are specification,
+This version targets candidate profile `agents-yapyon-v0.6.6`. Defaults use ordinary
+yapyon composition; candidate-standard adoption remains separate from these checks.
+`agents-yapyon-v0.6.5` is accepted as the declared minimum compatible read marker without
+relabeling; `v0.1` and unknown markers are unsupported, and a marker edit is not a migration.
+Defaults are specification,
 then store-config, then file settings; a reused base is ordinary file source, not a fourth tier.
 Keyless selection does not clear authored authentication references or prove a native client can
 start without a key. Native/client/provider acceptance remains separate from store resolution.
