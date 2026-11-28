@@ -6,11 +6,12 @@ from pathlib import Path
 import stat
 import sys
 
+from .backends import PUBLISHED_BACKENDS as _PUBLISHED_BACKENDS
+
 
 _TOKEN_LIMIT = 65536
 PROG = "pg"
 
-_PUBLISHED_BACKENDS = ("pass", "gopass", "prs", "text")
 # "keyless" is an unwritten explicit opt-out; never advertised or listed.
 _BACKEND_VALUES = _PUBLISHED_BACKENDS + ("keyless",)
 

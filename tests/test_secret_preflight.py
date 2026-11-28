@@ -100,12 +100,12 @@ def test_stat_permission_failure_is_not_an_absent_entry(monkeypatch):
 
 def test_unreadable_metadata_is_a_safe_error(monkeypatch):
     root = initialize()
-    original = pre.os.open
+    original = os.open
     def denied(path, *args, **kwargs):
         if Path(path) == root / ".gpg-id":
             raise PermissionError("SENSITIVE metadata")
         return original(path, *args, **kwargs)
-    monkeypatch.setattr(pre.os, "open", denied)
+    monkeypatch.setattr(os, "open", denied)
     with pytest.raises(ValueError, match="Cannot read") as exc:
         pre.check_store(manager())
     assert "SENSITIVE" not in str(exc.value)
@@ -309,7 +309,7 @@ def test_missing_executable_is_a_safe_error(monkeypatch):
 def test_readonly_parent_fails_only_for_writing(monkeypatch):
     initialize()
     original = os.access
-    monkeypatch.setattr(pre.os, "access", lambda path, mode: False if mode & os.W_OK else original(path, mode))
+    monkeypatch.setattr(os, "access", lambda path, mode: False if mode & os.W_OK else original(path, mode))
     assert pre.check_store(manager()) is False
     with pytest.raises(ValueError, match="not writable"):
         pre.check_store(manager(), writing=True)
@@ -351,7 +351,7 @@ def test_existing_file_write_semantics_are_indeterminate_not_restricted(name, mo
     target = root / "key.gpg"
     target.write_bytes(b"synthetic fixture")
     original = os.access
-    monkeypatch.setattr(pre.os, "access", lambda path, mode:
+    monkeypatch.setattr(os, "access", lambda path, mode:
                         False if Path(path) == target and mode & os.W_OK else original(path, mode))
     assert pre.check_store(manager(name, "key")) is True
     assert pre.check_store(manager(name, "key"), writing=True) is None

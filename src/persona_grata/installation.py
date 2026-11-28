@@ -23,11 +23,10 @@ import tempfile
 import urllib.error
 import urllib.request
 
+from .backends import BUNDLED_ORDER, get as get_backend
+from .backends.common import SECRET_TIMEOUT as _SECRET_TIMEOUT
 from .composition import check_write_path
 from .identifiers import validate_id
-
-
-_SECRET_TIMEOUT = 120
 _TOKEN_LIMIT = 64 * 1024
 _RC_LIMIT = 8 * 1024 * 1024
 _OWNER_LIMIT = 4096
@@ -159,7 +158,8 @@ def _command_argv(manager, action):
 
 
 def _warn_plaintext(name):
-    if name in ("text", "plaintext"):
+    module = get_backend(name)
+    if module is not None and module.PLAINTEXT:
         print("Warning: plaintext credential files; use a password manager when possible.",
               file=sys.stderr)
 
@@ -291,97 +291,63 @@ def _choose_detected_backend(detected):
     return _wizard_choose("Which backend should hold credentials", options, "1")
 
 
+@dataclass(frozen=True)
+class _SetupContext:
+    """Late-bound prompt/run helpers handed to backend setup modules."""
+
+    ask: object
+    choose: object
+    key_source: object
+    run_manager: object
+
+
+def _setup_context():
+    return _SetupContext(_ask, _wizard_choose, _wizard_key_source, _run_manager)
+
+
 def _wizard_pass():
-    key_id = _wizard_key_source("pass")
-    _run_manager(["pass", "init", key_id], "pass init")
-    print(" - Password store initialized.")
+    get_backend("pass").setup(_setup_context())
 
 
 def _wizard_gopass():
-    crypto = {}
-    if shutil.which("gpg"):
-        crypto["G"] = ("GPG-CLI", "gpgcli")
-    if shutil.which("age"):
-        crypto["a"] = ("age", "age")
-    crypto["p"] = ("plaintext", "plain")
-    if len(crypto) == 1:
-        print("WARNING: only plaintext storage is available; install 'gpg' or 'age' for encryption.")
-        chosen_crypto = "plain"
-    else:
-        print("Cryptographic backend options:\n" + "\n".join(
-            f"[{letter}] {name}" for letter, (name, _) in crypto.items()))
-        print("WARNING: storing passwords / keys / tokens in plaintext is INSECURE.")
-        chosen_crypto = _wizard_choose("Which backend should encrypt the store", crypto, next(iter(crypto)))
-    storage = {"F": ("Filesystem", "fs")}
-    if shutil.which("git"):
-        storage["g"] = ("git", "gitfs")
-    if len(storage) == 1:
-        chosen_storage = "fs"
-    else:
-        print("Storage options:\n[F] Filesystem\n[g] git")
-        chosen_storage = _wizard_choose("Which backend should store the data", storage, "F")
-    argv = ["gopass", "init", "--crypto", chosen_crypto, "--storage", chosen_storage]
-    if chosen_crypto != "plain":
-        argv.append(_wizard_key_source("gopass"))
-    _run_manager(argv, "gopass init")
-    print(" - Password store initialized.")
+    get_backend("gopass").setup(_setup_context())
 
 
 def _wizard_prs():
-    _run_manager(["prs", "init"], "prs init")
-    print("The 'prs' utility requires a key.\n\n[f]ile Path\n[i]nput stream (type it in)\n[C]reate a new key")
-    choice = _ask("Where should the key come from [f/i/C]?").lower()
-    if choice in ("f", "i"):
-        _run_manager(["prs", "recipients", "add", "--secret"], "adding the key")
-    elif choice == "c":
-        _run_manager(["prs", "recipients", "generate"], "generating a key")
-    else:
-        _fail("Answer 'f', 'i' or 'C'.")
-    print(" - Password store initialized.")
+    get_backend("prs").setup(_setup_context())
 
 
 def _store_missing(backend):
-    if backend == "pass":
-        path = Path(os.environ.get("PASSWORD_STORE_DIR") or Path.home() / ".password-store")
-        # Never reinitialize an existing pass directory: init rewrites .gpg-id.
-        if path.exists():
-            return False
-    try:
-        proc = subprocess.run([backend, "list" if backend == "prs" else "ls"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=_SECRET_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired):
-        _fail(f"Could not check the '{backend}' password store (prime gpg-agent if needed).")
-    return proc.returncode != 0
+    module = get_backend(backend)
+    if module is None or not module.BUNDLED:
+        _fail(f"Secret backend '{backend}' has no guided setup; initialize its store by hand.")
+    return module.store_missing()
 
 
 def _ensure_secret_store(backend):
-    if backend not in ("pass", "gopass", "prs"):
+    module = get_backend(backend)
+    if module is None or not module.BUNDLED:
         _fail(f"Secret backend '{backend}' has no guided setup; initialize its store by hand.")
-    if shutil.which(backend) is None:
+    if shutil.which(module.EXECUTABLE) is None:
         _fail(f"Secret backend '{backend}' is not installed (no '{backend}' on PATH).")
-    need = {"pass": "gpg", "gopass": None, "prs": "gpg"}[backend]
-    if need and shutil.which(need) is None:
-        _fail(f"Secret backend '{backend}' needs '{need}' on PATH; install it, then re-run.")
+    for executable in module.REQUIRED:
+        if shutil.which(executable) is None:
+            _fail(f"Secret backend '{backend}' needs '{executable}' on PATH; install it, then re-run.")
     if not _store_missing(backend):
         return
     if not _is_interactive():
         _fail(f"Secret backend '{backend}' has no store yet; run setup at a terminal to create one, or initialize it by hand.")
-    {"pass": _wizard_pass, "gopass": _wizard_gopass, "prs": _wizard_prs}[backend]()
-
-
-# Deliberate installs over distro defaults: prs and gopass beat a default pass.
-_BUNDLED_BACKENDS = ("prs", "gopass", "pass")
+    module.setup(_setup_context())
 
 
 def detect_backends():
     """Installed bundled secret backends, most-deliberate first."""
-    return [name for name in _BUNDLED_BACKENDS if shutil.which(name) is not None]
+    return [name for name in BUNDLED_ORDER if shutil.which(name) is not None]
 
 
 def backend_status():
     """Bundled backends in preference order with their executable paths, if found."""
-    return [(name, shutil.which(name)) for name in _BUNDLED_BACKENDS]
+    return [(name, shutil.which(name)) for name in BUNDLED_ORDER]
 
 
 def setup_store(store, *, backend=None, secret_root=None):
@@ -422,9 +388,10 @@ def setup_store(store, *, backend=None, secret_root=None):
     name = selected.get("name") if isinstance(selected, dict) else selected
     if not isinstance(name, str) or not name:
         _fail("Secret backend must have a name.")
-    if name in _BUNDLED_BACKENDS:
+    module = get_backend(name)
+    if module is not None and module.BUNDLED:
         _ensure_secret_store(name)
-    elif name == "text":
+    elif module is not None and name == module.SELECTION:
         _warn_plaintext(name)
     elif isinstance(selected, dict):
         probe = selected.get("probe")
