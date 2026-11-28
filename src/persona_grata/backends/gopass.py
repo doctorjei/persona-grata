@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 
@@ -24,10 +25,17 @@ REQUIRED = ()
 BUNDLED = True
 NATIVE = True
 PLAINTEXT = False
+GUARDED = True
+GUARD_FILES = True
 
 
 def native_args(argv, entry, action):
     return common.native_args(argv, NAME, entry, action)
+
+
+def guard_prefix(guard_dir):
+    """Shell environment prefix that makes a launch fetch fail fast, never prompt."""
+    return "GOPASS_GPG_BINARY=" + shlex.quote(str(Path(guard_dir) / "gpg"))
 
 
 def _parse_config(path):

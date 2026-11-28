@@ -16,10 +16,17 @@ REQUIRED = ("gpg",)
 BUNDLED = True
 NATIVE = True
 PLAINTEXT = False
+GUARDED = True
+GUARD_FILES = False
 
 
 def native_args(argv, entry, action):
     return common.native_args(argv, NAME, entry, action)
+
+
+def guard_prefix(guard_dir):
+    """Shell environment prefix that makes a launch fetch fail fast, never prompt."""
+    return 'PASSWORD_STORE_GPG_OPTS="--pinentry-mode error ${PASSWORD_STORE_GPG_OPTS-}"'
 
 
 def check_store(manager, entry, writing):

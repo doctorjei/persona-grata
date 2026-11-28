@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
 import stat
 
 from . import common
@@ -16,10 +17,17 @@ REQUIRED = ("gpg",)
 BUNDLED = True
 NATIVE = True
 PLAINTEXT = False
+GUARDED = True
+GUARD_FILES = True
 
 
 def native_args(argv, entry, action):
     return common.native_args(argv, NAME, entry, action)
+
+
+def guard_prefix(guard_dir):
+    """Shell environment prefix that makes a launch fetch fail fast, never prompt."""
+    return "PATH=" + shlex.quote(str(guard_dir)) + ':"$PATH"'
 
 
 def check_store(manager, entry, writing):

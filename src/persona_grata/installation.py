@@ -23,6 +23,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
+from . import interaction
 from .backends import BUNDLED_ORDER, get as get_backend
 from .backends.common import SECRET_TIMEOUT as _SECRET_TIMEOUT
 from .composition import check_write_path
@@ -50,6 +51,7 @@ def set_noninteractive(forced):
     """Force prompt-free operation for the current CLI invocation."""
     global _FORCE_NONINTERACTIVE
     _FORCE_NONINTERACTIVE = bool(forced)
+    interaction.set_expected(not _FORCE_NONINTERACTIVE)
 
 
 def _is_interactive():
@@ -178,9 +180,15 @@ def _check_secret_store(manager, *, writing=False):
 
 def _fetch_secret(manager, *, missing_ok=False):
     argv = _command_argv(manager, "fetch")
+    label = manager.get("name")
+    if not isinstance(label, str) or not label:
+        label = "secret store"
+    # Progress markers around the fetch: a hang leaves "Fetching..." with no
+    # completion line, which is the visible signal of a lockup.
+    print(f"Fetching key from {label}...", file=sys.stderr)
     try:
         proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=_SECRET_TIMEOUT)
+                              stderr=subprocess.DEVNULL, timeout=interaction.timeout_for(_SECRET_TIMEOUT))
     except subprocess.TimeoutExpired:
         _fail("Secret backend timed out reading the credential; it may be waiting for a passphrase (prime gpg-agent).")
     except OSError:
@@ -195,7 +203,9 @@ def _fetch_secret(manager, *, missing_ok=False):
         if missing_ok:
             return None
         _fail("Secret backend could not read the credential (entry missing, empty, or inaccessible).")
-    return _validate_token(token)
+    token = _validate_token(token)
+    print("Key fetched.", file=sys.stderr)
+    return token
 
 
 def fetch_secret(manager):
@@ -209,7 +219,7 @@ def _store_secret(manager, token):
     try:
         proc = subprocess.run(argv, input=(_validate_token(token) + "\n").encode(),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=_SECRET_TIMEOUT)
+                              timeout=interaction.timeout_for(_SECRET_TIMEOUT))
     except subprocess.TimeoutExpired:
         _fail("Secret backend timed out storing the credential (prime gpg-agent if needed).")
     except OSError:
@@ -224,7 +234,7 @@ def purge_secret(manager):
     argv = _command_argv(manager, "delete")
     try:
         proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=_SECRET_TIMEOUT)
+                              stderr=subprocess.DEVNULL, timeout=interaction.timeout_for(_SECRET_TIMEOUT))
     except subprocess.TimeoutExpired:
         _fail("Secret backend timed out deleting the credential (prime gpg-agent if needed).")
     except OSError:
@@ -236,7 +246,8 @@ def purge_secret(manager):
 def _run_manager(argv, what):
     """Run credential-free setup commands; the tool's diagnostics are useful here."""
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=_SECRET_TIMEOUT)
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=interaction.timeout_for(_SECRET_TIMEOUT))
     except subprocess.TimeoutExpired:
         _fail(f"{what} timed out; prime gpg-agent if needed.")
     except OSError:
@@ -514,6 +525,40 @@ def _env_name(name):
     return name
 
 
+_GUARD_SUBDIR = ("persona-grata", "guards")
+_RESERVED_WRAPPER_VARS = ("_pg_token", "_pg_timed", "_pg_status")
+
+
+def _guard_dir():
+    """Per-user directory holding the fail-fast gpg guard used by wrappers."""
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return base.joinpath(*_GUARD_SUBDIR).absolute()
+
+
+def _ensure_guards(manager):
+    """Create the guard shim a rendered wrapper may reference (best effort).
+
+    The shim only forces gpg's non-interactive pinentry mode, so it is safe even
+    when a gopass store uses a non-GPG crypto backend; without gpg on PATH there
+    is nothing to guard and the wrapper fetch fails on its own.
+    """
+    module = get_backend(manager.get("name")) if isinstance(manager, dict) else None
+    if module is None or not module.GUARD_FILES:
+        return
+    executable = shutil.which("gpg")
+    if executable is None:
+        return
+    directory = _guard_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(directory, 0o700)
+    shim = directory / "gpg"
+    body = ("#!/bin/sh\nexec " + shlex.quote(str(Path(executable).resolve()))
+            + ' --pinentry-mode error "$@"\n')
+    _write_private(shim, body)
+    os.chmod(shim, 0o700)
+
+
 def render_wrapper(name, harness, manager=None, *, agent_path=None):
     """Return a POSIX wrapper; all data is shell-quoted and fetch fails closed."""
     validate_id(name)
@@ -542,8 +587,8 @@ def render_wrapper(name, harness, manager=None, *, agent_path=None):
         if not isinstance(value, str) or "\x00" in value:
             _fail("Wrapper environment values must be strings without NUL characters.")
         assignments[key] = value
-    if "_pg_token" in assignments:
-        _fail("Wrapper configuration must not assign the reserved internal _pg_token variable.")
+    if any(key in _RESERVED_WRAPPER_VARS for key in assignments):
+        _fail("Wrapper configuration must not assign reserved internal variables.")
     if manager and auth_var and auth_var in assignments:
         _fail("wrapper_env must not shadow the manager-backed authorization variable.")
     marker = _marker(name, agent_path)
@@ -551,17 +596,74 @@ def render_wrapper(name, harness, manager=None, *, agent_path=None):
     if manager:
         # A subshell avoids global/local-variable collisions and confines the
         # token to this invocation; command substitution strips trailing newlines.
-        fetch = shlex.join(_command_argv(manager, "fetch"))
+        argv = _command_argv(manager, "fetch")
+        fetch = shlex.join(argv)
+        module = get_backend(manager.get("name"))
+        label = manager.get("name")
+        if not isinstance(label, str) or not label:
+            label = "secret store"
+        # Progress markers around the fetch: a hang leaves "Fetching..." with no
+        # completion line, which is the visible signal of a lockup.
+        before = f"persona-grata: Fetching key from {label}..."
+        guard = ""
+        if (module is not None and module.GUARDED
+                and Path(argv[0]).name == module.EXECUTABLE):
+            guard = module.guard_prefix(_guard_dir())
+        guarded = f"{guard} {fetch}" if guard else fetch
+        timed = (f"{guard} timeout {_SECRET_TIMEOUT} {fetch}" if guard
+                 else f"timeout {_SECRET_TIMEOUT} {fetch}")
+        timed_plain = f"timeout {_SECRET_TIMEOUT} {fetch}"
         lines.extend([
             "  set +x",  # An inherited xtrace must not print the fetched credential.
-            f"  _pg_token=$({fetch} </dev/null 2>/dev/null) || {{",
-            "    printf '%s\\n' 'persona-grata: credential fetch failed; harness not started.' >&2",
+            f"  printf '%s\\n' {shlex.quote(before)} >&2",
+            # Never bound the fetch when the user is expected to be answering a prompt
+            # (foreground terminal or GUI display); bound background and automated
+            # invocations. Fail fast only when nothing can be shown at all.
+            "  _pg_capable=0",
+            "  if ( : </dev/tty ) 2>/dev/null || [ -n \"${DISPLAY-}\" ] || [ -n \"${WAYLAND_DISPLAY-}\" ]; then",
+            "    _pg_capable=1",
+            "  fi",
+            "  _pg_expected=0",
+            "  if [ \"$_pg_capable\" -eq 1 ] && ( : </dev/tty ) 2>/dev/null; then",
+            "    _pg_expected=1",
+            "    if command -v ps >/dev/null 2>&1; then",
+            "      _pg_pid=$(sh -c 'echo $$' 2>/dev/null)",
+            "      _pg_pgid=$(ps -o pgid= -p \"$_pg_pid\" 2>/dev/null | tr -d ' ')",
+            "      _pg_tpgid=$(ps -o tpgid= -p \"$_pg_pid\" 2>/dev/null | tr -d ' ')",
+            "      if [ -n \"$_pg_pgid\" ] && [ -n \"$_pg_tpgid\" ] && [ \"$_pg_pgid\" != \"$_pg_tpgid\" ]; then",
+            "        _pg_expected=0",
+            "      fi",
+            "    fi",
+            "  fi",
+            "  _pg_timed=0",
+            "  if [ \"$_pg_expected\" -eq 1 ]; then",
+            f"    _pg_token=$({fetch} </dev/null 2>/dev/null)",
+            "  elif command -v timeout >/dev/null 2>&1; then",
+            "    _pg_timed=1",
+            "    if [ \"$_pg_capable\" -eq 1 ]; then",
+            f"      _pg_token=$({timed_plain} </dev/null 2>/dev/null)",
+            "    else",
+            f"      _pg_token=$({timed} </dev/null 2>/dev/null)",
+            "    fi",
+            "  elif [ \"$_pg_capable\" -eq 1 ]; then",
+            f"    _pg_token=$({fetch} </dev/null 2>/dev/null)",
+            "  else",
+            f"    _pg_token=$({guarded} </dev/null 2>/dev/null)",
+            "  fi",
+            "  _pg_status=$?",
+            "  if [ \"$_pg_status\" -ne 0 ]; then",
+            "    if [ \"$_pg_timed\" -eq 1 ] && [ \"$_pg_status\" -eq 124 ]; then",
+            "      printf '%s\\n' 'persona-grata: credential fetch timed out; run gpgconf --kill gpg-agent and retry.' >&2",
+            "    else",
+            "      printf '%s\\n' 'persona-grata: credential fetch failed; harness not started.' >&2",
+            "    fi",
             "    exit 1",
-            "  }",
+            "  fi",
             '  [ -n "$_pg_token" ] || {',
             "    printf '%s\\n' 'persona-grata: credential is empty; harness not started.' >&2",
             "    exit 1",
             "  }",
+            "  printf '%s\\n' 'persona-grata: Key fetched.' >&2",
         ])
     for key, value in assignments.items():
         lines.append(f"  {key}={shlex.quote(value)}")
@@ -576,6 +678,8 @@ def render_wrapper(name, harness, manager=None, *, agent_path=None):
 
 def install_shell_wrapper(name, harness, manager=None, *, agent_path=None):
     wrapper = render_wrapper(name, harness, manager, agent_path=agent_path)
+    if manager:
+        _ensure_guards(manager)
     rc_file = _rc_file()
     content = _read_regular_text(rc_file, limit=_RC_LIMIT, description="shell startup file") if rc_file.exists() else ""
     content = _strip_wrapper(content, name, agent_path=agent_path).rstrip()
@@ -748,6 +852,8 @@ def commit_credential(plan):
 def apply_installation(plan):
     """Write only the native settings and wrapper validated during preparation."""
     _check_installation(plan)
+    if plan.manager is not None and plan.shell_file is not None:
+        _ensure_guards(plan.manager)
     plan.config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     if plan.native_file is not None:
         _write_private(plan.native_file, plan.content)

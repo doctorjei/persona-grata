@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -407,6 +408,138 @@ def test_wrapper_disables_inherited_xtrace_before_fetch(home, fake_manager):
     assert result.returncode == 0
     assert "NEVER-TRACE-THIS-SECRET" not in result.stdout + result.stderr
     assert "_pg_token=" not in result.stderr
+
+
+def _fake_timeout(home, monkeypatch, body):
+    directory = home / "fake-timeout-bin"
+    directory.mkdir()
+    script = directory / "timeout"
+    script.write_text(body)
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(directory) + os.pathsep + os.environ["PATH"])
+
+
+def test_wrapper_bounds_without_a_foreground_terminal(home, fake_manager, monkeypatch):
+    manager, data = fake_manager
+    data.joinpath("value").write_text("TOKEN\n")
+    _fake_timeout(home, monkeypatch, "#!/bin/sh\ntouch timeout-called\nshift\nexec \"$@\"\n")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    harness = {"name": "true", "auth_var": "API_KEY"}
+    result = run_wrapper(home, inst.render_wrapper("orion", harness, manager))
+    assert result.returncode == 0
+    assert (home / "timeout-called").exists()
+    (home / "timeout-called").unlink()
+    # A display alone does not make interaction expected: background and service
+    # invocations must stay bounded even when DISPLAY leaked into their environment.
+    monkeypatch.setenv("DISPLAY", ":99")
+    result = run_wrapper(home, inst.render_wrapper("orion", harness, manager))
+    assert result.returncode == 0
+    assert (home / "timeout-called").exists()
+
+
+def test_wrapper_foreground_terminal_is_not_bounded(home, fake_manager, monkeypatch):
+    if shutil.which("script") is None:
+        pytest.skip("script(1) is required to allocate a pseudo-terminal")
+    manager, data = fake_manager
+    data.joinpath("value").write_text("TOKEN\n")
+    _fake_timeout(home, monkeypatch, "#!/bin/sh\ntouch timeout-called\nshift\nexec \"$@\"\n")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    file = home / "wrapper.sh"
+    file.write_text(inst.render_wrapper("orion", {"name": "true", "auth_var": "API_KEY"}, manager)
+                    + '\norion "argument with spaces"\n')
+    result = subprocess.run(["script", "-qec", f"/bin/sh {file}", "/dev/null"],
+                            cwd=home, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert not (home / "timeout-called").exists()
+
+
+def test_wrapper_keeps_prompts_available_but_bounded_without_expectation(home, monkeypatch):
+    bin_dir = home / "fake-gopass-bin"
+    bin_dir.mkdir()
+    gopass = bin_dir / "gopass"
+    gopass.write_text("#!/bin/sh\n[ -n \"${GOPASS_GPG_BINARY-}\" ] && touch guard-state\nprintf 'TOKEN\\n'\n")
+    gopass.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    manager = {"name": "gopass", "entry": "agents/x", "fetch": "gopass show agents/x"}
+    harness = {"name": "true", "auth_var": "API_KEY"}
+    result = run_wrapper(home, inst.render_wrapper("orion", harness, manager))
+    assert result.returncode == 0
+    assert (home / "guard-state").exists()
+    (home / "guard-state").unlink()
+    # Display feedback is still possible, so prompts are not suppressed; the fetch
+    # remains bounded because this invocation is not expected to be interactive.
+    monkeypatch.setenv("DISPLAY", ":99")
+    result = run_wrapper(home, inst.render_wrapper("orion", harness, manager))
+    assert result.returncode == 0
+    assert not (home / "guard-state").exists()
+
+
+def test_wrapper_reports_a_fetch_timeout_distinctly(home, fake_manager, monkeypatch):
+    manager, data = fake_manager
+    data.joinpath("value").write_text("TOKEN\n")
+    _fake_timeout(home, monkeypatch, "#!/bin/sh\nexit 124\n")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    result = run_wrapper(home, inst.render_wrapper("orion", {"name": "true", "auth_var": "API_KEY"}, manager))
+    assert result.returncode != 0
+    assert "timed out" in result.stderr
+    assert "gpgconf --kill gpg-agent" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["pass", "gopass", "prs"])
+def test_wrapper_embeds_native_fail_fast_guards(name):
+    manager = {"name": name, "entry": "agents/x", "fetch": f"{name} show agents/x"}
+    wrapper = inst.render_wrapper("orion", {"name": "true", "auth_var": "API_KEY"}, manager)
+    expected = inst.get_backend(name).guard_prefix(inst._guard_dir())
+    assert expected in wrapper
+
+
+def test_wrapper_does_not_guard_custom_backends(home, fake_manager):
+    manager, _ = fake_manager
+    wrapper = inst.render_wrapper("orion", {"name": "true", "auth_var": "API_KEY"}, manager)
+    assert "PASSWORD_STORE_GPG_OPTS" not in wrapper
+    assert "GOPASS_GPG_BINARY" not in wrapper
+    assert str(inst._guard_dir()) not in wrapper
+
+
+def test_guard_shim_written_for_file_based_backends(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(inst.shutil, "which", lambda name: "/usr/bin/gpg" if name == "gpg" else None)
+    inst._ensure_guards({"name": "gopass", "entry": "e", "fetch": "gopass show e"})
+    shim = tmp_path / "data" / "persona-grata" / "guards" / "gpg"
+    assert shim.exists()
+    assert shim.stat().st_mode & 0o777 == 0o700
+    assert shim.parent.stat().st_mode & 0o777 == 0o700
+    body = shim.read_text()
+    assert "--pinentry-mode error" in body
+    assert "/usr/bin/gpg" in body
+
+
+def test_pass_needs_no_guard_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    inst._ensure_guards({"name": "pass", "entry": "e", "fetch": "pass show e"})
+    assert not (tmp_path / "data" / "persona-grata").exists()
+
+
+def test_internal_fetch_timeout_follows_interaction_capability(home, fake_manager, monkeypatch):
+    manager, _ = fake_manager
+    seen = []
+
+    class Proc:
+        returncode = 0
+        stdout = b"token\n"
+
+    monkeypatch.setattr(inst.subprocess, "run", lambda argv, **kwargs: (seen.append(kwargs), Proc())[1])
+    monkeypatch.setattr(inst.interaction, "timeout_for", lambda seconds: None)
+    assert inst.fetch_secret(manager) == "token"
+    assert seen[-1]["timeout"] is None
+    monkeypatch.setattr(inst.interaction, "timeout_for", lambda seconds: seconds)
+    assert inst.fetch_secret(manager) == "token"
+    assert seen[-1]["timeout"] == inst._SECRET_TIMEOUT
 
 
 @pytest.mark.parametrize("filename", [None, ""])

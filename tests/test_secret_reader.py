@@ -206,7 +206,10 @@ exit "$FAKE_READER_EXIT"
     if fail:
         assert "Error:" in result.stderr
     else:
-        assert result.stderr == ""
+        # Only persona-grata's own progress markers reach stderr; the manager's
+        # diagnostics (which printed the credential) stay suppressed.
+        assert "Fetching key from" in result.stderr
+        assert "Key fetched." in result.stderr
     assert TOKEN not in result.stderr
     assert snapshot(reader_store.root) == before
     assert list(Path.home().iterdir()) == []

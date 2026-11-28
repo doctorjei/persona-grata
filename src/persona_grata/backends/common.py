@@ -11,6 +11,8 @@ from pathlib import Path
 import stat
 import subprocess
 
+from ..interaction import timeout_for
+
 
 SECRET_TIMEOUT = 120
 
@@ -75,7 +77,7 @@ def listing_missing(executable, verb, name):
     """True when the manager's store listing fails, i.e. the store looks missing."""
     try:
         proc = subprocess.run([executable, verb], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=SECRET_TIMEOUT)
+                              stderr=subprocess.DEVNULL, timeout=timeout_for(SECRET_TIMEOUT))
     except (OSError, subprocess.TimeoutExpired):
         fail(f"Could not check the '{name}' password store (prime gpg-agent if needed).")
     return proc.returncode != 0
