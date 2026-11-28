@@ -1173,15 +1173,16 @@ def test_existing_pass_store_is_never_reinitialized(home, monkeypatch):
     assert inst._store_missing("pass") is False
 
 
-def test_pass_wizard_preserves_gpg_vocabulary_and_safe_argv(home, monkeypatch, capsys):
-    key_id = "key with spaces; $(not a shell)"
-    responses = iter(["i", key_id])
-    monkeypatch.setattr("builtins.input", lambda question: next(responses))
+def test_pass_wizard_uses_detected_key_with_safe_argv(home, monkeypatch, capsys):
+    fingerprint = "FINGERPRINT with spaces; $(not a shell)"
+    monkeypatch.setattr(inst, "_usable_secret_keys",
+                        lambda: [(fingerprint, "Agent <agent@example.com>")])
+    monkeypatch.setattr("builtins.input", lambda question: "1")
     launched = []
     monkeypatch.setattr(inst, "_run_manager", lambda argv, what: launched.append(argv))
     inst._wizard_pass()
-    assert launched == [["pass", "init", key_id]]
-    assert "GPG key" in capsys.readouterr().out
+    assert launched == [["pass", "init", fingerprint]]
+    assert "Usable GPG keys" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

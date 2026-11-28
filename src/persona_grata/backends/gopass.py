@@ -182,15 +182,13 @@ def store_missing():
 
 
 def setup(ctx):
-    """Guided store initialization; mirrors the historic wizard exactly."""
+    """Guided store initialization; PG owns the interview, then runs gopass init."""
     crypto = {}
     if shutil.which("gpg"):
         crypto["G"] = ("GPG-CLI", "gpgcli")
-    if shutil.which("age"):
-        crypto["a"] = ("age", "age")
     crypto["p"] = ("plaintext", "plain")
     if len(crypto) == 1:
-        print("WARNING: only plaintext storage is available; install 'gpg' or 'age' for encryption.")
+        print("WARNING: only plaintext storage is available; install 'gpg' for encryption.")
         chosen_crypto = "plain"
     else:
         print("Cryptographic backend options:\n" + "\n".join(

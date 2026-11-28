@@ -71,12 +71,8 @@ def store_missing():
 
 def setup(ctx):
     ctx.run_manager(["prs", "init"], "prs init")
-    print("The 'prs' utility requires a key.\n\n[f]ile Path\n[i]nput stream (type it in)\n[C]reate a new key")
-    choice = ctx.ask("Where should the key come from [f/i/C]?").lower()
-    if choice in ("f", "i"):
-        ctx.run_manager(["prs", "recipients", "add", "--secret"], "adding the key")
-    elif choice == "c":
-        ctx.run_manager(["prs", "recipients", "generate"], "generating a key")
+    if ctx.usable_keys():
+        ctx.run_interactive(["prs", "recipients", "add", "--secret"], "adding the key")
     else:
-        common.fail("Answer 'f', 'i' or 'C'.")
+        ctx.run_interactive(["prs", "recipients", "generate"], "generating a key")
     print(" - Password store initialized.")

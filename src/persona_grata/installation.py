@@ -257,34 +257,86 @@ def _run_manager(argv, what):
     return proc
 
 
+def _run_interactive(argv, what):
+    """Run a tool's own interactive flow attached to the terminal."""
+    try:
+        proc = subprocess.run(argv, timeout=interaction.timeout_for(_SECRET_TIMEOUT))
+    except subprocess.TimeoutExpired:
+        _fail(f"{what} timed out.")
+    except OSError:
+        _fail(f"Could not run {argv[0]} for {what}.")
+    if proc.returncode:
+        _fail(f"{what} failed (exit {proc.returncode}).")
+    return proc
+
+
+def _usable_secret_keys():
+    """Usable encryption-capable secret keys as (fingerprint, user id) pairs."""
+    if shutil.which("gpg") is None:
+        _fail("GPG key setup needs 'gpg' on PATH; install it, then re-run.")
+    proc = _run_manager(["gpg", "--list-secret-keys", "--with-colons"], "GPG key listing")
+    keys = []
+    current = None
+
+    def collect():
+        if current is not None and current["usable"] and current["fingerprint"]:
+            keys.append((current["fingerprint"], current["uid"]))
+
+    for line in proc.stdout.splitlines():
+        fields = line.split(":")
+        if fields[0] == "sec":
+            collect()
+            current = {"usable": False, "fingerprint": "", "uid": "", "primary": True}
+            if len(fields) > 11:
+                capabilities = fields[11]
+                current["usable"] = ("E" in capabilities and "D" not in capabilities
+                                     and fields[1] not in ("e", "r", "d", "i"))
+            continue
+        if current is None or not current["primary"]:
+            continue
+        if fields[0] == "fpr" and not current["fingerprint"] and len(fields) > 9:
+            current["fingerprint"] = fields[9]
+        elif fields[0] == "uid" and not current["uid"] and len(fields) > 9:
+            current["uid"] = fields[9]
+        elif fields[0] == "ssb":
+            current["primary"] = False
+    collect()
+    return keys
+
+
+def _generate_key(previous):
+    """Run gpg's own generation routine and return the new usable key's fingerprint."""
+    _run_interactive(["gpg", "--generate-key"], "GPG key generation")
+    after = _usable_secret_keys()
+    new = [fingerprint for fingerprint, _ in after if fingerprint not in previous]
+    if not new:
+        _fail("GPG did not produce a usable encryption key; nothing was initialized.")
+    print(f" - Using generated GPG key {new[0]}.")
+    return new[0]
+
+
 def _wizard_key_source(prog):
-    print(f"The '{prog}' utility requires a GPG key.\n")
-    print("[f]ile Path\n[i]nput stream (type it in)\n[C]reate a new key")
-    choice = _ask("Where should the GPG key come from [f/i/C]?").lower()
-    if choice == "f":
-        path = Path(_ask("Path to the file holding the key id?")).expanduser()
-        key_id = _read_regular_text(path, limit=_TOKEN_LIMIT, description="GPG key id file").strip()
-        if not key_id:
-            _fail(f"{path} holds no key id.")
-        return key_id
-    if choice == "i":
-        return _ask("GPG key id?")
-    if choice == "c":
-        return _wizard_create_key()
-    _fail("Answer 'f', 'i' or 'C'.")
-
-
-def _wizard_create_key():
-    identity = _ask("Name and email for the new key (e.g. Agent <agent@example.com>)?")
-    print(" - Generating a key with no passphrase, so unattended fetch works.")
-    _run_manager(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
-                  identity, "default", "default", "never"], "key generation")
-    proc = _run_manager(["gpg", "--list-keys", "--with-colons", identity], "key listing")
-    fingerprints = [line.split(":")[9] for line in proc.stdout.splitlines()
-                    if line.startswith("fpr:") and len(line.split(":")) > 9]
-    if not fingerprints:
-        _fail("Generated a GPG key but cannot list its fingerprint.")
-    return fingerprints[-1]
+    keys = _usable_secret_keys()
+    if not keys:
+        print(f"No usable GPG key was found. The '{prog}' utility requires one; "
+              "persona-grata will run gpg's key generation routine.")
+        if not _confirm("Generate a new GPG key now?", default=True):
+            _fail("A GPG key is required; generate one, then re-run setup.")
+        return _generate_key([])
+    print(f"Usable GPG keys for '{prog}':")
+    for index, (fingerprint, uid) in enumerate(keys, 1):
+        print(f"[{index}] {uid or '(no user id)'} — {fingerprint}")
+    print("[C]reate a new GPG key")
+    answer = _ask(f"Which GPG key should '{prog}' use [1-{len(keys)}/C]?", default="1").lower()
+    if answer == "c":
+        return _generate_key([fingerprint for fingerprint, _ in keys])
+    try:
+        index = int(answer)
+    except ValueError:
+        _fail(f"Answer a key number (1-{len(keys)}) or 'C'.")
+    if not 1 <= index <= len(keys):
+        _fail(f"Answer a key number (1-{len(keys)}) or 'C'.")
+    return keys[index - 1][0]
 
 
 def _wizard_choose(question, options, default):
@@ -310,10 +362,13 @@ class _SetupContext:
     choose: object
     key_source: object
     run_manager: object
+    run_interactive: object
+    usable_keys: object
 
 
 def _setup_context():
-    return _SetupContext(_ask, _wizard_choose, _wizard_key_source, _run_manager)
+    return _SetupContext(_ask, _wizard_choose, _wizard_key_source, _run_manager,
+                         _run_interactive, _usable_secret_keys)
 
 
 def _wizard_pass():
