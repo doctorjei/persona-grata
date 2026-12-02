@@ -15,6 +15,22 @@ All notable changes to this project are documented here. The format follows
   newer markers remain unsupported, and a marker edit is not a migration.
 - `rm --purge` also removes an emptied plaintext-backend `paths.secret_store` directory. A failed
   credential removal still fails the purge; a nonempty or already-missing directory is left as is.
+- Bound credential fetches by interaction context: no bound only when the invocation expects direct
+  user interaction (foreground; `-n/--no-tty` opts out) and a terminal or display is available.
+  Background and automated reads are bounded (PG's own reads by an internal timeout; the wrapper by
+  `timeout(1)` when available); launches with nothing to prompt on apply per-backend fail-fast guards
+  (pass, gopass, prs), so a cold protected key errors instead of hanging, and a wrapper timeout names
+  `gpgconf --kill gpg-agent`.
+- Every credential fetch prints `Fetching key from <backend>...` / `Key fetched.` on standard error
+  (the wrapper prefixes both with `persona-grata:`). `pg getsecret` keeps its stdout-only credential
+  contract and manager diagnostics stay suppressed.
+- Setup key selection lists usable encryption-capable secret keys and asks which to use or whether to
+  create one; creation runs gpg's own interactive generation. `pass` and gpg-backed `gopass` own this
+  interview.
+- `gopass` setup no longer offers the age crypto option (gpgcli and plaintext remain). Existing age
+  stores remain readable and fetchable; create one with `gopass setup --crypto age`.
+- `prs` setup delegates to the tool's own recipient flow (`recipients generate` when no usable key
+  exists, `recipients add --secret` otherwise) instead of asking its own key-source question.
 
 ## [0.0.8] — 2026-11-10
 

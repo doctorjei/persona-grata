@@ -192,7 +192,7 @@ Agent documents cannot set `agent.path`.
 This version targets candidate profile `agents-yapyon-v0.6.6`. Defaults use ordinary
 yapyon composition; candidate-standard adoption remains separate from these checks.
 `agents-yapyon-v0.6.5` is accepted as the declared minimum compatible read marker without
-relabeling; `v0.1` and unknown markers are unsupported, and a marker edit is not a migration.
+relabeling; `v0.1`, unknown and newer markers are unsupported, and a marker edit is not a migration.
 Defaults are specification,
 then store-config, then file settings; a reused base is ordinary file source, not a fourth tier.
 Keyless selection does not clear authored authentication references or prove a native client can
@@ -206,8 +206,10 @@ See the [Config Reference Manual](CONFIG_REFERENCE.md) for fields, store layout,
 ### Security
 
 Tokens are held by each agent's selected password manager, not copied into plaintext token files or
-`.secret_path` pointers. Generated wrappers fetch the key at launch; arrange for the manager to work
-without an unattended passphrase prompt. `--token FILE` is an input source, not a file-token backend.
+`.secret_path` pointers. Generated wrappers fetch the key at launch. A foreground launch with a
+terminal or display may prompt through the manager; background or automated launches are time-bounded
+when `timeout(1)` is available, and with no terminal or display the bundled backends fail fast instead
+of hanging on a cold protected key. `--token FILE` is an input source, not a file-token backend.
 An explicit keyless agent neither fetches nor stores a key. If no secret setting or default backend is
 configured at creation, keyless operation is saved and reported; configuring a default backend later
 does not silently give that existing agent credentials. Named and inline backend selections remain explicit.

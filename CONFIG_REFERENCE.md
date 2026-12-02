@@ -418,8 +418,11 @@ Optional request body. Empty means use the installer's minimal probe with the ac
 
 Each agent selects its backend, inheriting the store default unless overridden. Shipped components
 include `pass`, `gopass`, and `prs`; stored custom components use the same secret-slot mechanism.
-An agent may instead supply a complete inline backend. Guided setup supports the shipped managers;
-custom managers must already be configured and initialized.
+An agent may instead supply a complete inline backend. Guided setup supports the shipped managers:
+`pass` and gpg-backed `gopass` setup ask which usable GPG key to use, or create one through gpg's own
+interactive generation; `prs` delegates to its own recipient flow. `gopass` setup offers gpgcli and plaintext;
+create an age store with `gopass setup --crypto age`. Custom managers must already be configured and
+initialized.
 
 Installation, preflight, launch wrappers, and `pg getsecret NAME` use the selected `agent.secret`.
 Credential reads and writes go through the manager, not direct `gpg` encryption. Setup assistance may
@@ -471,8 +474,12 @@ regenerated with `update`.
 
 ### `secret.fetch`
 
-Command printing the key to standard output, used during creation/update and by the wrapper at launch.
-The manager must be ready for unattended reads; a passphrase prompt can block a launch.
+Command printing the key to standard output, used during creation/update, by `pg getsecret`, and by
+the wrapper at launch. A foreground launch with a terminal or display may let the manager prompt
+without a timeout; background or automated reads are bounded (PG's own reads by an internal timeout;
+the wrapper by `timeout(1)` when available), and with no terminal or display the bundled backends
+apply fail-fast guards so a cold protected key errors instead of hanging. Each fetch prints `Fetching key from <backend>...` / `Key fetched.` on standard
+error (the wrapper prefixes both lines with `persona-grata:`).
 
 ### `secret.store`
 

@@ -170,7 +170,9 @@ prefix. See [Secret Components & Installation](CONFIG_REFERENCE.md#secret-compon
 for the backend fields and path rules.
 
 Wrappers fetch credentials through the agent's selected backend at launch; PG never creates a plaintext
-token backend or `.secret_path` pointer. Keep the manager usable without an unattended passphrase prompt.
+token backend or `.secret_path` pointer. A foreground launch with a terminal or display may prompt
+through the manager; background or automated launches are time-bounded when `timeout(1)` is available,
+and with no terminal or display the bundled backends fail fast instead of hanging.
 
 ```bash
 pg getconfig orion                          # Show the saved document; no changes
@@ -193,7 +195,7 @@ them in agent files. The runtime backend is a default; credential operations use
 `agent.secret`. `agent.path` is disallowed. Use `--path` at creation and the name-to-path registry afterward.
 This development version uses `agents-yapyon-v0.6.6`, not the older `v0.1` profile.
 `agents-yapyon-v0.6.5` is read as the declared minimum compatible predecessor without relabeling;
-`v0.1` and unknown markers are unsupported. A marker edit is not a migration.
+`v0.1`, unknown and newer markers are unsupported. A marker edit is not a migration.
 Former persona-matrix files must also be rewritten.
 
 See the [Config Reference Manual](CONFIG_REFERENCE.md) for the complete field list and store layout.
